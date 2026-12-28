@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"syscall"
@@ -12,7 +13,7 @@ import (
 )
 
 // Keep the enumerator, clients, buffers and Release calls on one COM thread.
-func withDevices(flow uint32, fn func([]Device, []*wca.IMMDevice) error) error {
+func withEnumerator(fn func(*wca.IMMDeviceEnumerator) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
@@ -27,6 +28,16 @@ func withDevices(flow uint32, fn func([]Device, []*wca.IMMDevice) error) error {
 		return err
 	}
 	defer enum.Release()
+	return fn(enum)
+}
+
+func withDevices(flow uint32, fn func([]Device, []*wca.IMMDevice) error) error {
+	return withEnumerator(func(enum *wca.IMMDeviceEnumerator) error {
+		return enumerate(enum, flow, fn)
+	})
+}
+
+func enumerate(enum *wca.IMMDeviceEnumerator, flow uint32, fn func([]Device, []*wca.IMMDevice) error) error {
 	var def *wca.IMMDevice
 	var defaultID string
 	if enum.GetDefaultAudioEndpoint(flow, wca.EConsole, &def) == nil {
@@ -95,4 +106,47 @@ func devices(flow uint32) ([]Device, error) {
 	var devices []Device
 	err := withDevices(flow, func(ds []Device, _ []*wca.IMMDevice) error { devices = ds; return nil })
 	return devices, err
+}
+
+// WatchOutputs coalesces the add, state and default changes from a single
+// plug. Never call back into WASAPI or wait on a lock on a COM callback.
+func WatchOutputs(ctx context.Context, refresh func()) {
+	if err := watchNotifications(ctx, refresh); err != nil {
+		watchOutputChanges(ctx, nil, refresh)
+	}
+}
+
+func watchNotifications(ctx context.Context, refresh func()) error {
+	return withEnumerator(func(enum *wca.IMMDeviceEnumerator) error {
+		changes := make(chan struct{}, 1)
+		notify := func(string) error {
+			select {
+			case changes <- struct{}{}:
+			default:
+			}
+			return nil
+		}
+		client := wca.NewIMMNotificationClient(wca.IMMNotificationClientCallback{
+			OnDeviceAdded: notify, OnDeviceRemoved: notify,
+			OnDeviceStateChanged:   func(id string, _ uint64) error { return notify(id) },
+			OnPropertyValueChanged: func(id string, _ uint64) error { return notify(id) },
+			OnDefaultDeviceChanged: func(flow wca.EDataFlow, role wca.ERole, id string) error {
+				if flow == wca.ERender && role == wca.EConsole {
+					return notify(id)
+				}
+				return nil
+			},
+		})
+		if err := enum.RegisterEndpointNotificationCallback(client); err != nil {
+			return err
+		}
+		defer func() {
+			// go-wca v0.3.0's UnregisterEndpointNotificationCallback is a stub.
+			syscall.SyscallN(enum.VTable().UnregisterEndpointNotificationCallback,
+				uintptr(unsafe.Pointer(enum)), uintptr(unsafe.Pointer(client)))
+			runtime.KeepAlive(client)
+		}()
+		watchOutputChanges(ctx, changes, refresh)
+		return nil
+	})
 }

@@ -250,6 +250,9 @@ func (w *window) refresh(op uintptr) error {
 		if strings.Contains(info, "请重新登录") {
 			info += "。请在终端运行 xboxpipe.exe login，登录后点击「重连」。"
 		}
+		if info == bridge.StreamingServiceTimeoutMessage {
+			info += "。如多次重连仍然超时，请先保存游戏进度，再尝试重启 Xbox。"
+		}
 	}
 	w.lastStatus, w.lastError = s.Status, s.LastError
 	if s.KBMError != "" && s.KBMError != w.lastInputError && !w.record.active {

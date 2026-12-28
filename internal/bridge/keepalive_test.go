@@ -41,6 +41,7 @@ func TestKeepaliveRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				n := 0
+				stats := &rtc.Counters{}
 				client := xhome.Client{Base: "https://secret-host.example", Bearer: func(_ context.Context, force bool) (string, error) {
 					if force {
 						return "secret-token", tc.refreshErr
@@ -56,6 +57,8 @@ func TestKeepaliveRecovery(t *testing.T) {
 						code, body = tc.responses[n], `{"code":"SessionNotActive","message":"secret-body"}`
 						if code == 204 {
 							body = ""
+							stats.Decoded.Add(1500)
+							stats.Lost.Add(2)
 						}
 						n++
 					}
@@ -66,7 +69,7 @@ func TestKeepaliveRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				var buf bytes.Buffer
-				b := &Controller{opts: Options{Reconnect: true, Diagnostics: log.New(&buf, "", 0)}}
+				b := &Controller{counters: stats, opts: Options{Reconnect: true, Diagnostics: log.New(&buf, "", 0)}}
 				err = b.keepalive(t.Context(), s)
 				if n != len(tc.responses) || result(err) != tc.want {
 					t.Fatalf("requests=%d error=%v", n, err)
@@ -81,7 +84,7 @@ func TestKeepaliveRecovery(t *testing.T) {
 				if !strings.Contains(buf.String(), tc.want) || strings.Contains(buf.String(), "secret") {
 					t.Fatal(buf.String())
 				}
-				if tc.recovered && !strings.Contains(buf.String(), "previous_failures=1") {
+				if tc.recovered && !strings.Contains(buf.String(), "previous_failures=1 audio_progress=true decoded=1500 lost=2") {
 					t.Fatal(buf.String())
 				}
 				if !isConsoleEnded(err) {
@@ -166,7 +169,7 @@ func TestKeepaliveWithLiveAudio(t *testing.T) {
 
 func TestRetrySession(t *testing.T) {
 	b := &Controller{opts: Options{Reconnect: true}}
-	for _, err := range []error{rtc.ErrConsoleDisconnected, xhome.ErrSessionEnded, &transport.StatusError{Code: 403}} {
+	for _, err := range []error{rtc.ErrConsoleDisconnected, rtc.ErrServerShutdown, xhome.ErrSessionEnded, &transport.StatusError{Code: 403}} {
 		if retry, _ := b.retrySession(err, false); retry {
 			t.Fatalf("retry on %v", err)
 		}

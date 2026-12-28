@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -85,15 +86,26 @@ func TestIdleTrayConnect(t *testing.T) {
 	w.act(w.flyoutHit(guideX, guideY, s))
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	var connected bool
+	var connected atomic.Bool
 	b.OnChange(func() {
 		if b.State().Status == bridge.Connecting {
-			connected = true
+			connected.Store(true)
 			cancel()
 		}
 	})
-	if err := b.Run(ctx); err != nil || !connected {
+	if err := b.Run(ctx); err != nil || !connected.Load() {
 		t.Fatal("guide click did not start the first connection", err)
+	}
+}
+
+func TestDisconnectedHeader(t *testing.T) {
+	s := bridge.State{Status: bridge.Disconnected, ConsoleID: "test"}
+	if hint, _ := headerLine(s, nothing, false, 0); !strings.Contains(hint, "重连") || strings.Contains(hint, "唤醒") {
+		t.Fatal("a stream ending does not imply the Xbox is off", hint)
+	}
+	s.Status = bridge.Paused
+	if hint, _ := headerLine(s, nothing, false, 0); !strings.Contains(hint, "唤醒") {
+		t.Fatal("missing wake hint after verified sleep", hint)
 	}
 }
 
@@ -464,6 +476,47 @@ func TestShellIcon(t *testing.T) {
 	var m msg
 	if ok, _, _ := user.NewProc("PeekMessageW").Call(uintptr(unsafe.Pointer(&m)), w.hwnd, wmShow, wmShow, 1); ok == 0 || m.ID != wmShow {
 		t.Fatal("no notification from second instance")
+	}
+}
+
+func TestOutputMenu(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	b := bridge.New(bridge.Options{Tray: true})
+	defer b.Stop()
+	w := &window{ctrl: b}
+	read := func(input bool) map[uintptr]choice {
+		t.Helper()
+		menu, _, _ := createMenu.Call()
+		if menu == 0 {
+			t.Fatal("no menu")
+		}
+		defer destroyMenu.Call(menu)
+		items := make(map[uintptr]choice)
+		w.deviceItems(menu, items, input)
+		return items
+	}
+	items := read(false)
+	if !items[100].automatic || items[101] != (choice{}) || !b.AutomaticOutput() {
+		t.Fatal("missing automatic or system default choice", items)
+	}
+	w.selectDevice(items[101])
+	if b.AutomaticOutput() || b.OutputDevice() != "" {
+		t.Fatal("Windows default mode")
+	}
+	if item, ok := items[102]; ok {
+		w.selectDevice(item)
+		if b.AutomaticOutput() || b.OutputDevice() != item.id {
+			t.Fatal("manual output mode")
+		}
+	}
+	w.selectDevice(items[100])
+	if !b.AutomaticOutput() || b.OutputDevice() != "" || b.MicEnabled() {
+		t.Fatal("automatic output mode")
+	}
+	if inputs := read(true); inputs[100] != (choice{input: true}) {
+		t.Fatal("unexpected microphone choices", inputs)
 	}
 }
 

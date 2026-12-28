@@ -35,12 +35,16 @@ func result(err error) string {
 		return "canceled"
 	case errors.Is(err, errProvisionStalled):
 		return "provision_stalled"
+	case errors.Is(err, xhome.ErrStreamingServiceTimeout):
+		return "xbox_streaming_service_timeout"
 	case errors.Is(err, xhome.ErrProvisionFailed):
 		return "provision_failed"
 	case errors.Is(err, errStreamUnavailable):
 		return "stream_unavailable"
 	case errors.Is(err, xhome.ErrSessionEnded):
 		return "session_ended"
+	case errors.Is(err, rtc.ErrServerShutdown):
+		return "xbox_streaming_service_shutdown"
 	case errors.Is(err, rtc.ErrConsoleDisconnected):
 		return "console_disconnected"
 	case errors.As(err, &status):
@@ -69,7 +73,12 @@ func result(err error) string {
 	}
 }
 
+const StreamingServiceTimeoutMessage = "Xbox 串流服务启动超时"
+
 func trayError(err error) string {
+	if errors.Is(err, xhome.ErrStreamingServiceTimeout) {
+		return StreamingServiceTimeoutMessage
+	}
 	var keep *keepaliveError
 	var status *transport.StatusError
 	isKeepalive := errors.As(err, &keep)

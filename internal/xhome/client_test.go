@@ -156,3 +156,31 @@ func TestCancelProvision(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProvisionFailureDetails(t *testing.T) {
+	const timeout = `{"code":"AgentCommandError","message":"Agent : Timed Out Waiting for Cloud Streaming Service to be Ready. private-data"}`
+	for _, tc := range []struct {
+		name, response string
+		want           error
+	}{
+		{"agent timeout", `{"state":"Failed","errorDetails":` + timeout + `}`, ErrStreamingServiceTimeout},
+		{"terminal error", `{"state":"Error","errorDetails":` + timeout + `}`, ErrStreamingServiceTimeout},
+		{"error flag", `{"error":true,"errorDetails":` + timeout + `}`, ErrStreamingServiceTimeout},
+		{"other agent failure", `{"state":"Failed","errorDetails":{"code":"AgentCommandError","message":"other failure private-data"}}`, ErrProvisionFailed},
+		{"unrelated code", `{"state":"Failed","errorDetails":{"code":"Other","message":"Timed out waiting for cloud streaming service to be ready"}}`, ErrProvisionFailed},
+		{"non-string details", `{"state":"Failed","errorDetails":{"code":1234,"message":null}}`, ErrProvisionFailed},
+		{"empty details on success", `{"state":"Provisioned","error":false,"errorDetails":{"code":null,"message":null}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reply provisionState
+			if err := json.Unmarshal([]byte(tc.response), &reply); err != nil {
+				t.Fatal(err)
+			}
+			s := Session{initial: reply}
+			err := s.Provision(t.Context(), nil, nil)
+			if err != tc.want || (err != nil && !errors.Is(err, ErrProvisionFailed)) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

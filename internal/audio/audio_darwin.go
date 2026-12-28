@@ -35,6 +35,8 @@ func closeCoreAudio(ctx *malgo.AllocatedContext) {
 func Devices() ([]Device, error)      { return devices(malgo.Playback) }
 func InputDevices() ([]Device, error) { return devices(malgo.Capture) }
 
+func WatchOutputs(ctx context.Context, refresh func()) { watchOutputChanges(ctx, nil, refresh) }
+
 func devices(kind malgo.DeviceType) ([]Device, error) {
 	ctx, err := coreAudio()
 	if err != nil {

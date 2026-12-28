@@ -50,6 +50,8 @@ func (b *Controller) Run(parent context.Context) error {
 	defer b.Stop()
 	b.openInput()
 	defer b.closeInput()
+	stopWatching := b.watchOutputs()
+	defer stopWatching()
 	// Starting a Remote Play session can wake a sleeping Xbox on its own.
 	// Keep local tray controls available until the user requests a connection.
 	if b.opts.Tray {
@@ -195,48 +197,13 @@ func (b *Controller) runConnection(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Only one consumer may own ring.gain. Join the old renderer before the
-// new endpoint starts. Switching devices leaves the remote session intact.
-func (b *Controller) play(ctx context.Context, ring *audio.Ring) error {
-	for ctx.Err() == nil {
-		select {
-		case <-b.outputWake:
-		default:
-		}
-		ds, err := audio.Devices()
-		if err != nil {
-			return err
-		}
-		d, err := audio.Select(ds, b.OutputDevice())
-		if err != nil {
-			return err
-		}
-		render, cancel := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- audio.Play(render, d, ring, func(info string) { b.log("Audio output: %s", info) }) }()
-		select {
-		case <-b.outputWake:
-			cancel()
-			<-done
-		case err := <-done:
-			cancel()
-			return err
-		}
-	}
-	return ctx.Err()
-}
-
 func (b *Controller) session(ctx context.Context, conn *connection) error {
-	ds, err := audio.Devices()
-	if err != nil {
-		return err
-	}
-	device, err := audio.Select(ds, b.OutputDevice())
+	device, err := b.refreshOutput(nil)
 	if err != nil {
 		return err
 	}
 	b.mu.Lock()
-	b.state.Console, b.state.ConsoleID, b.state.OutputName = conn.console.Name, conn.console.ID, device.Name
+	b.state.Console, b.state.ConsoleID = conn.console.Name, conn.console.ID
 	b.mu.Unlock()
 	b.notify()
 	fmt.Printf("Connecting %s -> %s (PCM cap %d ms)\n", conn.console.Name, device.Name, b.opts.Buffer)
@@ -267,7 +234,7 @@ func (b *Controller) session(ctx context.Context, conn *connection) error {
 	played := make(chan error, 1)
 	kept := make(chan error, 1)
 	go func() {
-		played <- b.play(live, ring)
+		played <- b.play(live, ring, audio.Play)
 		close(played)
 	}()
 	go func() {
@@ -308,6 +275,7 @@ func (b *Controller) session(ctx context.Context, conn *connection) error {
 		<-micDone
 		b.mu.Lock()
 		b.counters = nil
+		b.state.OutputRetrying = false
 		b.state.NetworkRTT = 0
 		b.state.LastError = ""
 		b.state.ConsoleStatus = xal.ConsoleStatus{}
@@ -366,9 +334,9 @@ func (b *Controller) keepalive(ctx context.Context, s *xhome.Session) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			decoded := b.State().Decoded
-			progress := decoded > lastDecoded
-			lastDecoded = decoded
+			state := b.State()
+			progress := state.Decoded > lastDecoded
+			lastDecoded = state.Decoded
 			if err != nil {
 				if errors.Is(err, xhome.ErrSessionEnded) {
 					b.opts.diagnostic("keepalive result=%q elapsed_ms=%d", result(err), time.Since(start).Milliseconds())
@@ -378,7 +346,7 @@ func (b *Controller) keepalive(ctx context.Context, s *xhome.Session) error {
 				// deliver audio. Keep polling without tearing down that peer.
 				// monitor independently detects stalled audio and peer failures.
 				if progress && transport.IsStatus(err, http.StatusBadRequest) && !errors.Is(err, xhome.ErrCredentials) {
-					b.opts.diagnostic("keepalive result=%q audio_progress=true decoded=%d elapsed_ms=%d", result(err), decoded, time.Since(start).Milliseconds())
+					b.opts.diagnostic("keepalive result=%q audio_progress=true decoded=%d lost=%d elapsed_ms=%d", result(err), state.Decoded, state.Lost, time.Since(start).Milliseconds())
 					failures = 0
 					continue
 				}
@@ -389,7 +357,7 @@ func (b *Controller) keepalive(ctx context.Context, s *xhome.Session) error {
 				}
 				b.log("keepalive: %v", err)
 			} else {
-				b.opts.diagnostic("keepalive result=ok previous_failures=%d elapsed_ms=%d", failures, time.Since(start).Milliseconds())
+				b.opts.diagnostic("keepalive result=ok previous_failures=%d audio_progress=%t decoded=%d lost=%d elapsed_ms=%d", failures, progress, state.Decoded, state.Lost, time.Since(start).Milliseconds())
 				hadSuccess = true
 				failures = 0
 				b.log("keepalive OK")

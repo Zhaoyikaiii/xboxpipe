@@ -46,14 +46,19 @@ func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhom
 		if !b.opts.Tray || rejected(err) {
 			return nil, err
 		}
+		unavailable := errStreamUnavailable
+		if errors.Is(err, xhome.ErrStreamingServiceTimeout) {
+			// Keep the no-more-retries marker as well as the console diagnosis.
+			unavailable = errors.Join(errStreamUnavailable, xhome.ErrStreamingServiceTimeout)
+		}
 		if attempt > 1 || cleanupErr != nil || ctx.Err() != nil {
-			return nil, errStreamUnavailable
+			return nil, unavailable
 		}
 		if !errors.Is(err, errProvisionStalled) && !errors.Is(err, xhome.ErrProvisionFailed) && !errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 		if !b.opts.Reconnect {
-			return nil, errStreamUnavailable
+			return nil, unavailable
 		}
 		// Do not select another console if the original one has gone away.
 		b.status(CheckingPower, nil)
@@ -70,7 +75,7 @@ func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhom
 		}
 		b.opts.diagnostic("provision retry power check result=%q on=%t", result(err), confirmed)
 		if !confirmed {
-			return nil, errStreamUnavailable
+			return nil, unavailable
 		}
 		b.status(Reconnecting, nil)
 	}

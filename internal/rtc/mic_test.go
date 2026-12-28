@@ -106,7 +106,15 @@ func TestLocalPeerMic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pc.Close()
-	pc.OnDataChannel(func(*webrtc.DataChannel) {})
+	// Connected can precede the receiver startup. Wait until both peers
+	// have started RTP and negotiated the control channel before sending
+	// the single game packet that this test expects to decode.
+	ready := make(chan struct{})
+	pc.OnDataChannel(func(d *webrtc.DataChannel) {
+		if d.Label() == "control" {
+			d.OnOpen(func() { close(ready) })
+		}
+	})
 	a, err := webrtc.NewTrackLocalStaticRTP(opusCapability, "game", "console")
 	if err != nil {
 		t.Fatal(err)
@@ -145,12 +153,10 @@ func TestLocalPeerMic(t *testing.T) {
 	if err = p.Connect(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	for p.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 	game := func(i int) {
 		t.Helper()

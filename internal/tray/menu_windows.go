@@ -24,8 +24,8 @@ func addItem(menu, flags, id uintptr, label string) bool {
 }
 
 type choice struct {
-	input bool
-	id    string
+	input, automatic bool
+	id               string
 }
 
 var sensitivities = []struct {
@@ -137,26 +137,32 @@ func (w *window) deviceItems(sub uintptr, items map[uintptr]choice, input bool) 
 	}
 	ds, err := list()
 	current, _ := audio.Select(ds, selected)
-	add := func(id, name string, checked bool) {
+	add := func(item choice, name string, checked bool) {
 		key := uintptr(100 + len(items))
-		items[key] = choice{input, id}
+		items[key] = item
 		flags := uintptr(0)
 		if checked {
 			flags = mfChecked
 		}
 		addItem(sub, flags, key, name)
 	}
-	add("", "Windows 默认设备", selected == "")
+	automatic := !input && w.ctrl.AutomaticOutput()
+	if !input {
+		add(choice{automatic: true}, "自动切换（新接入设备优先）", automatic)
+	}
+	add(choice{input: input}, "Windows 默认设备", !automatic && selected == "")
 	addItem(sub, mfSeparator, 0, "")
 	if err != nil || len(ds) == 0 {
 		addItem(sub, mfDisabled, 0, "没有可用设备")
+	} else if !input && selected != "" && current.ID == "" {
+		addItem(sub, mfDisabled|mfChecked, 0, "已选设备离线，暂用默认设备")
 	}
 	for _, d := range ds {
 		label := d.Name
 		if d.Default {
 			label += "  (默认)"
 		}
-		add(d.ID, label, selected != "" && current.ID == d.ID)
+		add(choice{input: input, id: d.ID}, label, selected != "" && current.ID == d.ID)
 	}
 	return label
 }
@@ -165,6 +171,8 @@ func (w *window) selectDevice(item choice) {
 	var err error
 	if item.input {
 		err = w.ctrl.SetMicDevice(item.id)
+	} else if item.automatic {
+		err = w.ctrl.SetAutomaticOutput()
 	} else {
 		err = w.ctrl.SetOutputDevice(item.id)
 	}

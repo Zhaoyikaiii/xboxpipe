@@ -219,7 +219,11 @@ func headerLine(s bridge.State, hover action, details bool, progress float64) (s
 			line += fmt.Sprintf("  ·  %.1f GiB 可用", float64(s.ConsoleStatus.Free)/gib)
 		}
 		return line, secondary
-	case bridge.Paused, bridge.Disconnected:
+	case bridge.Disconnected:
+		if s.ConsoleID != "" {
+			return "串流已结束 · 点右上角重连", secondary
+		}
+	case bridge.Paused:
 		if s.CanWake() {
 			return "轻点 Xbox 键唤醒", secondary
 		}
@@ -288,7 +292,9 @@ func (c *canvas) draw(s bridge.State, w *window, frame guideFrame) {
 		return
 	}
 	device := s.OutputName
-	if device == "" {
+	if s.OutputRetrying {
+		device = "正在重试音频输出…"
+	} else if device == "" {
 		device = "输出设备"
 	}
 	c.glyph(23, footerY, 26, 36, secondary, 15, "\ue7f6")

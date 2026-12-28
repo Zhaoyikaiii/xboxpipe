@@ -41,7 +41,7 @@ func Parse(args []string, tray bool) (Options, error) {
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&o.Console, "console", "", "console ID or exact name")
-	fs.StringVar(&o.Device, "device", "", "output name or 1-based index (default system device)")
+	fs.StringVar(&o.Device, "device", "", "pin output by name or 1-based index (default: switch to newly connected outputs)")
 	fs.StringVar(&o.MicDevice, "mic-device", "", "microphone name or 1-based index (default system device)")
 	fs.StringVar(&o.Proxy, "proxy", "", "HTTP(S) or SOCKS5 proxy URL, defaults to environment")
 	if keyboardMouseAvailable {
@@ -135,6 +135,7 @@ type State struct {
 	GamepadPacketsSent                          uint64
 	Status                                      Status
 	Console, OutputName, LastError, MicError    string
+	OutputRetrying                              bool
 	ConsoleID                                   string
 	ConsoleStatus                               xal.ConsoleStatus
 	StatusChecked                               time.Time
@@ -159,7 +160,9 @@ type Controller struct {
 	mu                            sync.Mutex
 	state                         State
 	counters                      *rtc.Counters
-	output, micDevice             string
+	output                        outputRoute
+	outputScan                    sync.Mutex
+	micDevice                     string
 	onChange                      func()
 	attemptCancel, micCancel      context.CancelFunc
 	outputWake, micWake, statsKey chan struct{}
@@ -172,7 +175,7 @@ type Controller struct {
 
 func New(o Options) *Controller {
 	ctx, stop := context.WithCancel(context.Background())
-	b := &Controller{opts: o, ctx: ctx, stop: stop, output: o.Device, micDevice: o.MicDevice,
+	b := &Controller{opts: o, ctx: ctx, stop: stop, output: outputRoute{pin: o.Device}, micDevice: o.MicDevice,
 		state:      State{Status: Disconnected, Console: o.Console},
 		outputWake: make(chan struct{}, 1), micWake: make(chan struct{}, 1), statsKey: make(chan struct{}, 1), panelWake: make(chan struct{}, 1)}
 	if o.Tray {
@@ -257,9 +260,8 @@ func (b *Controller) flushAudio() {
 	}
 }
 
-func (b *Controller) MicEnabled() bool     { b.mu.Lock(); defer b.mu.Unlock(); return b.state.MicEnabled }
-func (b *Controller) OutputDevice() string { b.mu.Lock(); defer b.mu.Unlock(); return b.output }
-func (b *Controller) MicDevice() string    { b.mu.Lock(); defer b.mu.Unlock(); return b.micDevice }
+func (b *Controller) MicEnabled() bool  { b.mu.Lock(); defer b.mu.Unlock(); return b.state.MicEnabled }
+func (b *Controller) MicDevice() string { b.mu.Lock(); defer b.mu.Unlock(); return b.micDevice }
 
 func signal(ch chan struct{}) {
 	select {
@@ -284,25 +286,6 @@ func (b *Controller) Reconnect() {
 	b.mu.Unlock()
 }
 
-func (b *Controller) SetOutputDevice(name string) error {
-	ds, err := audio.Devices()
-	if err != nil {
-		return err
-	}
-	d, err := audio.Select(ds, name)
-	if err != nil {
-		return err
-	}
-	if name != "" {
-		name = d.ID
-	}
-	b.mu.Lock()
-	b.output, b.state.OutputName = name, d.Name
-	signal(b.outputWake)
-	b.mu.Unlock()
-	b.notify()
-	return nil
-}
 func (b *Controller) SetMicDevice(name string) error {
 	if name != "" {
 		ds, err := audio.InputDevices()

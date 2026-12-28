@@ -16,6 +16,10 @@ import (
 // ErrConsoleDisconnected indicates the Xbox console explicitly ended the remote session.
 var ErrConsoleDisconnected = errors.New("console ended the stream")
 
+// ErrServerShutdown describes a shutdown of the streaming server. The
+// console may still be powered on, so do not infer its power state here.
+var ErrServerShutdown = fmt.Errorf("%w: streaming server shutdown", ErrConsoleDisconnected)
+
 const handshake = `{"type":"Handshake","version":"messageV1","id":"be0bfc6d-1e83-4c8a-90ed-fa8601c5a179","cv":"0"}`
 
 var authorization = []string{
@@ -123,6 +127,10 @@ func (c *channels) receive(b []byte) error {
 		case "/streaming/sessionLifetimeManagement/serverInitiatedDisconnect":
 			if err := c.sendMessage(message{Type: "TransactionComplete", ID: m.ID, Content: `""`}); err != nil {
 				return err
+			}
+			var details struct{ Reason string }
+			if json.Unmarshal([]byte(m.Content), &details) == nil && details.Reason == "KickForServerShutdown" {
+				return ErrServerShutdown
 			}
 			return ErrConsoleDisconnected
 		case "/streaming/systemUi/messages/ShowMessageDialog":

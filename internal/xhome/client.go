@@ -20,6 +20,10 @@ var ErrSessionEnded = errors.New("xHome session ended")
 // ErrProvisionFailed is a terminal response from the session state endpoint.
 var ErrProvisionFailed = errors.New("xHome could not prepare the stream")
 
+// ErrStreamingServiceTimeout is reported by the Xbox agent. It is distinct
+// from a local HTTP deadline or a client-side provisioning retry.
+var ErrStreamingServiceTimeout = fmt.Errorf("%w: Xbox streaming service startup timed out", ErrProvisionFailed)
+
 // ErrCredentials distinguishes a rejected token refresh from an HTTP error
 // returned by the session endpoint itself.
 var ErrCredentials = errors.New("xHome credentials")
@@ -41,8 +45,25 @@ type Console struct {
 type Session struct {
 	client  *Client
 	path    string
-	initial string
+	initial provisionState
 	lastSDP string // SDP exchanges for a single peer are serialized.
+}
+
+type provisionState struct {
+	State        string
+	Error        json.RawMessage
+	ErrorDetails json.RawMessage
+}
+
+// Only classify terminal failures. The service also sends empty errorDetails
+// on successful replies. Never propagate server text, paths or session IDs.
+func (s provisionState) failure() error {
+	var detail struct{ Code, Message string }
+	if json.Unmarshal(s.ErrorDetails, &detail) == nil && detail.Code == "AgentCommandError" &&
+		strings.Contains(strings.ToLower(detail.Message), "timed out waiting for cloud streaming service to be ready") {
+		return ErrStreamingServiceTimeout
+	}
+	return ErrProvisionFailed
 }
 
 type object = map[string]any
@@ -89,7 +110,10 @@ func (c *Client) Consoles(ctx context.Context) ([]Console, error) {
 const sessions = "/v5/sessions/home/"
 
 func (c *Client) Start(ctx context.Context, id string) (*Session, error) {
-	var res struct{ SessionID, SessionPath, State string }
+	var res struct {
+		SessionID, SessionPath string
+		provisionState
+	}
 	err := c.request(ctx, "POST", sessions+"play", object{
 		"clientSessionId": "", "titleId": "", "systemUpdateGroup": "", "serverId": id, "fallbackRegionNames": []string{},
 		"settings": object{"nanoVersion": "V3;WebrtcTransport.dll", "enableOptionalDataCollection": false,
@@ -107,7 +131,7 @@ func (c *Client) Start(ctx context.Context, id string) (*Session, error) {
 	if !ok || sid == "" || sid == "." || sid == ".." || strings.ContainsAny(sid, "/?#%\\") {
 		return nil, errors.New("invalid xHome session path")
 	}
-	return &Session{client: c, path: path, initial: res.State}, nil
+	return &Session{client: c, path: path, initial: res.provisionState}, nil
 }
 
 func (s *Session) wait(ctx context.Context) error {
@@ -126,12 +150,16 @@ func (s *Session) wait(ctx context.Context) error {
 // Provision reports each poll so callers can bound time spent in a single
 // state. Only state transitions trigger a token transfer.
 func (s *Session) Provision(ctx context.Context, transfer func(context.Context) (string, error), progress func(string) error) error {
-	state := s.initial
+	current := s.initial
 	var previous string
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if len(current.Error) > 0 && string(current.Error) != "null" && string(current.Error) != "false" {
+			return current.failure()
+		}
+		state := current.State
 		if state != "" && progress != nil {
 			if err := progress(state); err != nil {
 				return err
@@ -142,7 +170,7 @@ func (s *Session) Provision(ctx context.Context, transfer func(context.Context) 
 			case "Provisioned":
 				return nil
 			case "Failed", "Error":
-				return ErrProvisionFailed
+				return current.failure()
 			case "ReadyToConnect":
 				token, err := transfer(ctx)
 				if err != nil {
@@ -157,20 +185,15 @@ func (s *Session) Provision(ctx context.Context, transfer func(context.Context) 
 		if err := s.wait(ctx); err != nil {
 			return err
 		}
-		var res struct {
-			State string
-			Error json.RawMessage
-		}
-		if err := s.client.request(ctx, "GET", s.path+"/state", nil, &res); err != nil {
+		var next provisionState
+		if err := s.client.request(ctx, "GET", s.path+"/state", nil, &next); err != nil {
 			return err
 		}
-		if len(res.Error) > 0 && string(res.Error) != "null" && string(res.Error) != "false" {
-			return ErrProvisionFailed
-		}
 		// An empty poll is not a state change. Keep timing the last state.
-		if res.State != "" {
-			state = res.State
+		if next.State == "" {
+			next.State = state
 		}
+		current = next
 	}
 }
 

@@ -1,9 +1,11 @@
 package audio
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Frame is one 20 ms mono Opus input frame. Channel sends copy the samples.
@@ -13,6 +15,40 @@ type Device struct {
 	Index    int
 	Name, ID string
 	Default  bool
+}
+
+// Device arrival can generate a burst of notifications while the driver
+// creates the endpoint and chooses a default. Give it a moment to settle.
+// Recheck periodically even if a notification was missed.
+func watchOutputChanges(ctx context.Context, changes <-chan struct{}, refresh func()) {
+	interval := 15 * time.Second
+	if changes == nil {
+		interval = time.Second
+	}
+	refresh()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	pending := false
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changes:
+			if !pending {
+				timer.Reset(180 * time.Millisecond)
+				pending = true
+			}
+		case <-timer.C:
+			refresh()
+			if pending {
+				// Some drivers announce the endpoint before it is usable.
+				timer.Reset(time.Second)
+				pending = false
+			} else {
+				timer.Reset(interval)
+			}
+		}
+	}
 }
 
 func Select(devices []Device, name string) (Device, error) {

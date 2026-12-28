@@ -51,6 +51,14 @@ To switch from `xbox-audio-bridge`, run the installer above. xboxpipe can read y
 - Press `Ctrl+Alt+X` on Windows to toggle keyboard and mouse control and `Ctrl+Shift+Esc` to release it immediately.
 - Run `update` to update the CLI and Windows tray or `update --check` to check for a release. To update the Mac menu bar app too, run the macOS installer again. Quit and reopen the desktop app after updating.
 
+### Switching audio outputs
+
+Windows starts in **自动切换（新接入设备优先）**. Playback begins on the Windows default output. Plug in headphones or connect a Bluetooth or USB output and xboxpipe switches to it, even if Windows keeps the speakers as its default. Unplug it to return to the previous available output. If a driver uses the same endpoint for the speakers and the headphone jack, it handles the switch itself and the displayed name may stay the same.
+
+Click the output name at the bottom of the panel to change this behavior for the current run. **Windows 默认设备** follows system default changes only. Selecting a specific device or passing `--device` pins that output. If it disappears, xboxpipe temporarily uses the default and switches back when the selected device returns.
+
+Switching outputs keeps the Xbox session, volume, mute and microphone settings intact. If all outputs disappear, the panel shows **等待输出设备…** and local playback resumes when an output is available. These choices leave the Windows default device unchanged.
+
 ### Start at login
 
 Both desktop apps start idle. **Starting at login is off by default.** Turning it on starts the app for your account when you sign in to the computer. The Xbox stays asleep until you choose to connect. Use the same menu item to turn it off.
@@ -101,6 +109,10 @@ For custom bindings, pass comma-separated Windows-to-Xbox key pairs such as `--x
 
 The tray shows the last reported power state and elapsed wait while Xbox prepares the stream. With automatic reconnect enabled, an Xbox reported as on gets one fresh attempt after 20 seconds without progress in the provisioning step. A cold boot or a server queue gets more time. Before retrying, the tray closes the previous session and checks that the same console still reports being on. If preparation fails again, use the top-right retry button.
 
+**Xbox 串流服务启动超时** (`xbox_streaming_service_timeout` in the log) means the Xbox agent timed out waiting for the streaming service to start. This can happen even when the console reports that it is on. If it persists, save your game before trying a console restart. A volume shortcut conflict only affects that shortcut.
+
+If the Xbox explicitly ends a working stream, the tray waits for you to reconnect. This can happen after a period without controller input, even while the log shows successful keepalives and a rising audio packet count. The log entry `xbox_streaming_service_shutdown` means the Xbox reported that its streaming server was shutting down. It does not confirm whether the console itself is off. Use the top-right retry button when you want to resume.
+
 The Xbox button glows white when connected, turns gray when the stream ends or the console reports sleep or shutdown, and lights up red on a connection or power error. A gray light alone does not confirm that the console is off. The panel shows free space and the same round-trip latency as the HUD.
 
 Tap the lit Xbox button for power state, storage usage, remote management, streaming, media playback and audio packet loss. Tap again or press Esc to return. The top-right buttons reconnect and exit. Click the device name to select an audio output or use the menu button for more options. While connected, the open panel refreshes console information every 30 seconds and streaming statistics every second. A failed status check leaves the stream running.
@@ -123,7 +135,7 @@ Tap the gray Xbox button on the paused panel or choose **唤醒并连接 Xbox** 
 
 On Windows, right-click the tray icon and choose **打开诊断日志** to open `%LOCALAPPDATA%\xboxpipe\logs\tray.log`. The tray records connection events, keepalive timings, HTTP status codes and reconnect attempts. Power failures identify the step (authorization, submission, operation result or state check) and whether the console still reports being on. The tray keeps the current log and one backup (`tray.log.1`), up to 1 MiB each. The logs stay local and exclude credentials, session URLs and response bodies.
 
-If a keepalive returns HTTP 400 while audio decoding continues, xboxpipe keeps playing and checks again in 30 seconds. The log records `audio_progress=true` and the decoded packet count. A stalled audio stream or failed WebRTC connection still triggers recovery.
+Check two consecutive keepalive entries in the log. A rising `decoded` count shows that audio is being decoded, and `lost` counts missing audio packets in the current session. If a keepalive returns HTTP 400 while audio decoding continues, xboxpipe logs `audio_progress=true`, keeps playing and checks again in 30 seconds. A stalled audio stream or failed WebRTC connection still triggers recovery.
 
 For other keepalive failures, two consecutive failures ending in HTTP 400, 401 or 403 allow one fresh connection attempt. A successful keepalive restores that retry. Rejected credential refreshes and explicit session ends still stop automatic reconnect. Use `--reconnect=false` to disable automatic reconnect.
 

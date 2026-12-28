@@ -61,6 +61,9 @@ func TestCancelDeletesSession(t *testing.T) {
 }
 
 func TestIsConsoleEnded(t *testing.T) {
+	if !isConsoleEnded(rtc.ErrServerShutdown) || result(rtc.ErrServerShutdown) != "xbox_streaming_service_shutdown" {
+		t.Fatal("streaming server shutdown must retain its reason and stop reconnects")
+	}
 	if !isConsoleEnded(rtc.ErrConsoleDisconnected) {
 		t.Fatal("expected ErrConsoleDisconnected to skip reconnect")
 	}

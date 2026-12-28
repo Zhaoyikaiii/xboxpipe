@@ -10,6 +10,23 @@ import (
 	"github.com/moutend/go-wca/pkg/wca"
 )
 
+func TestOutputNotifications(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	scanned := false
+	err := watchNotifications(ctx, func() {
+		// Exercise the real callback registration and the nested COM scan.
+		if _, err := Devices(); err != nil {
+			t.Error(err)
+		}
+		scanned = true
+		cancel()
+	})
+	if err != nil || !scanned {
+		t.Fatalf("Windows output watcher scanned=%v err=%v", scanned, err)
+	}
+}
+
 func TestWASAPI(t *testing.T) {
 	ds, err := Devices()
 	if err != nil {

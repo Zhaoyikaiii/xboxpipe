@@ -176,6 +176,13 @@ func (p *Peer) Connect(ctx context.Context, sig Signaling) error {
 	if err = p.pc.SetLocalDescription(offer); err != nil {
 		return err
 	}
+	// The local offer has already established the ICE credentials. Read
+	// them before SetRemoteDescription starts Pion's transport asynchronously
+	// and reassigns the gatherer used by GetLocalParameters.
+	params, err := p.transport().GetLocalParameters()
+	if err != nil {
+		return err
+	}
 	answer, err := sig.SDP(ctx, offer.SDP)
 	if err != nil {
 		return err
@@ -193,10 +200,6 @@ func (p *Peer) Connect(ctx context.Context, sig Signaling) error {
 	p.pc.OnICECandidate(nil)
 	if len(local) == 0 {
 		return errors.New("no local UDP ICE candidates")
-	}
-	params, err := p.transport().GetLocalParameters()
-	if err != nil {
-		return err
 	}
 	for i := range local {
 		local[i].UsernameFragment = &params.UsernameFragment

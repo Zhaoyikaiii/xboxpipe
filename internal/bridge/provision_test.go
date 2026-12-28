@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ func TestTrayProvision(t *testing.T) {
 		{"other console", "On", "Provisioning", "missing", 1, errStreamUnavailable},
 		{"cleanup failure", "On", "Provisioning", "", 1, errStreamUnavailable},
 		{"retry failed", "On", "Failed", "On", 2, errStreamUnavailable},
+		{"agent timeout after stall", "On", "Provisioning", "On", 2, xhome.ErrStreamingServiceTimeout},
 		{"retry service error", "On", "Failed", "On", 2, errStreamUnavailable},
 		{"retry stalled", "On", "Provisioning", "On", 2, errStreamUnavailable},
 		{"cancel", "On", "Provisioning", "", 1, context.Canceled},
@@ -40,7 +42,8 @@ func TestTrayProvision(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 				defer cancel()
-				b := &Controller{opts: Options{Tray: true, Reconnect: tc.name != "disabled retry"}}
+				var diagnostics strings.Builder
+				b := &Controller{opts: Options{Tray: true, Reconnect: tc.name != "disabled retry", Diagnostics: log.New(&diagnostics, "", 0)}}
 				start := time.Now()
 				plays, deletes, checks := 0, 0, 0
 				var progress time.Duration
@@ -92,6 +95,9 @@ func TestTrayProvision(t *testing.T) {
 						}
 					case "GET /v5/sessions/home/2/state":
 						body = `{"state":"Provisioned"}`
+						if tc.name == "agent timeout after stall" {
+							body = `{"state":"Failed","errorDetails":{"code":"AgentCommandError","message":"Timed out waiting for Cloud Streaming Service to be ready at private-data"}}`
+						}
 						if tc.name == "retry failed" {
 							body = `{"state":"Failed"}`
 						} else if tc.name == "retry stalled" {
@@ -112,6 +118,14 @@ func TestTrayProvision(t *testing.T) {
 				}
 				if tc.name == "warm stall" && (progress != 19*time.Second || time.Since(start) != 20500*time.Millisecond || b.State().Status != Reconnecting) {
 					t.Fatalf("progress=%s elapsed=%s status=%s", progress, time.Since(start), b.State().Status)
+				}
+				if tc.name == "agent timeout after stall" {
+					if !errors.Is(err, errStreamUnavailable) || trayError(err) != StreamingServiceTimeoutMessage {
+						t.Fatalf("lost terminal timeout: %v", err)
+					}
+					if !strings.Contains(diagnostics.String(), "xbox_streaming_service_timeout") || strings.Contains(diagnostics.String()+err.Error(), "private-data") {
+						t.Fatalf("unexpected diagnostics: %s", diagnostics.String())
+					}
 				}
 				if errors.Is(err, errStreamUnavailable) {
 					if retry, _ := b.retrySession(err, false); retry {

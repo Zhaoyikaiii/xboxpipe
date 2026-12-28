@@ -61,6 +61,35 @@ func TestHandshakeOutOfOrder(t *testing.T) {
 	}
 }
 
+func TestDisconnectReason(t *testing.T) {
+	for _, tc := range []struct {
+		content string
+		want    error
+	}{
+		{`{"reason":"KickForServerShutdown","note":"private"}`, ErrServerShutdown},
+		{`{"reason":"private"}`, ErrConsoleDisconnected},
+		{`not JSON`, ErrConsoleDisconnected},
+	} {
+		var replies int
+		c := channels{send: func(label string, b []byte) error {
+			var reply message
+			if label != "message" || json.Unmarshal(b, &reply) != nil || reply.Type != "TransactionComplete" || reply.ID != "request" {
+				t.Fatal("unexpected disconnect acknowledgement")
+			}
+			replies++
+			return nil
+		}}
+		wire, err := json.Marshal(message{Type: "TransactionStart", ID: "request", Target: "/streaming/sessionLifetimeManagement/serverInitiatedDisconnect", Content: tc.content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.receive(wire)
+		if err != tc.want || !errors.Is(err, ErrConsoleDisconnected) || replies != 1 || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected disconnect %v, replies=%d", err, replies)
+		}
+	}
+}
+
 func TestTeredoAndLAN(t *testing.T) {
 	ip := netip.MustParseAddr("2001:0:1234::8000:ffff:3fff:fdf6")
 	out := expandICE([]webrtc.ICECandidateInit{
