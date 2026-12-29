@@ -15,6 +15,44 @@ func (s State) CanWake() bool {
 	return s.ConsoleID != "" && (s.Status == Paused || s.Status == Disconnected || s.Status == PowerFailed || s.Status == Error)
 }
 
+func (s State) CanRestart() bool {
+	return s.Status == Error && s.StreamTimedOut && s.ConsoleID != ""
+}
+
+// RequestRestart is exclusively for an explicit, confirmed tray command.
+// A stale menu, status change or double click must not reboot a playing console.
+func (b *Controller) RequestRestart(id string) error {
+	b.mu.Lock()
+	if !b.opts.Tray || b.ctx.Err() != nil || b.attemptCancel == nil || b.counters != nil ||
+		!b.state.CanRestart() || b.state.ConsoleID != id {
+		b.mu.Unlock()
+		return errors.New("主机状态已变化，请重新选择")
+	}
+	b.state.Status, b.state.LastError, b.state.StreamTimedOut = Restarting, "", false
+	b.attemptCancel()
+	b.mu.Unlock()
+	b.notify()
+	return nil
+}
+
+func (b *Controller) restartAndWait(ctx context.Context, conn *connection, id string) error {
+	if id == "" || id != conn.console.ID || conn.restart == nil || !consoleOn(conn.console) {
+		return errors.New("主机状态已变化，未发送重启请求")
+	}
+	command, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	start := time.Now()
+	err := conn.restart(command)
+	b.opts.diagnostic("console restart result=%q elapsed_ms=%d", result(err), time.Since(start).Milliseconds())
+	if err != nil {
+		return powerMessage(Restarting, err)
+	}
+	if !b.checkConsoleOn(command, conn) {
+		return errors.New("重启后主机尚未就绪，请稍后重连")
+	}
+	return nil
+}
+
 // RequestPower targets the console shown when the menu opened or the hold
 // began. Run owns the actual command and the next session.
 func (b *Controller) RequestPower(id string, wake bool) error {
@@ -198,6 +236,8 @@ func powerMessage(action Status, err error) error {
 	label := "睡眠"
 	if action == Waking {
 		label = "唤醒"
+	} else if action == Restarting {
+		label = "重启"
 	}
 	var status *transport.StatusError
 	var failure *xal.PowerError
@@ -209,6 +249,8 @@ func powerMessage(action Status, err error) error {
 		return fmt.Errorf("HTTP %d · %s%s失败", status.Code, label, step)
 	}
 	switch {
+	case errors.Is(err, xal.ErrConsoleNotOn):
+		return errors.New("未确认主机开机，已停止重连")
 	case errors.Is(err, xal.ErrStillOn):
 		return errors.New("睡眠未生效，主机仍开机")
 	case errors.Is(err, xal.ErrRemoteDisabled):

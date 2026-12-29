@@ -132,6 +132,21 @@ func TestStreamProgressHeader(t *testing.T) {
 	}
 }
 
+func TestTimeoutMenu(t *testing.T) {
+	s := exampleConsole()
+	s.Status, s.StreamTimedOut = bridge.Error, true
+	if !s.CanRestart() || (&window{}).flyoutHit(guideX, guideY, s) != reconnect {
+		t.Fatal("tap must only retry on a service timeout")
+	}
+	if line, _ := headerLine(s, nothing, false, 0); line != "串流超时 · 右键可重启主机" {
+		t.Fatal(line)
+	}
+	s.Status = bridge.Restarting
+	if s.CanRestart() || canRetry(s) || s.CanWake() {
+		t.Fatal("duplicate action while restarting")
+	}
+}
+
 func TestFlyoutPower(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -147,6 +162,8 @@ func TestFlyoutPower(t *testing.T) {
 		{bridge.Suspending, nothing, nothing},
 		{bridge.Paused, wakeConsole, nothing},
 		{bridge.Waking, nothing, nothing},
+		{bridge.Restarting, nothing, nothing},
+		{bridge.Recovering, nothing, reconnect},
 		{bridge.PowerFailed, wakeConsole, reconnect},
 		{bridge.Error, wakeConsole, reconnect},
 		{bridge.Connecting, nothing, reconnect},

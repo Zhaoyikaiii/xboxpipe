@@ -235,7 +235,7 @@ func (w *window) menu() {
 	switch {
 	case s.Status == bridge.Idle:
 		addItem(menu, 0, uintptr(connectConsole), "连接 Xbox（可能唤醒主机）")
-	case s.Status == bridge.Suspending || s.Status == bridge.Waking:
+	case s.Status == bridge.Suspending || s.Status == bridge.Waking || s.Status == bridge.Restarting:
 		addItem(menu, mfDisabled, 0, string(s.Status)+"…")
 	case s.Status == bridge.Paused:
 		addItem(menu, 0, uintptr(wakeConsole), "唤醒并连接 Xbox")
@@ -243,6 +243,8 @@ func (w *window) menu() {
 		addItem(menu, 0, uintptr(reconnect), "重新连接主机")
 		if s.Status == bridge.Connected {
 			addItem(menu, 0, uintptr(sleepConsole), "让 Xbox 睡眠")
+		} else if s.CanRestart() {
+			addItem(menu, 0, uintptr(restartConsole), "重启 Xbox 并重连…")
 		} else if s.CanWake() {
 			addItem(menu, 0, uintptr(wakeConsole), "唤醒并连接 Xbox")
 		}
@@ -262,6 +264,17 @@ func (w *window) menu() {
 	// TPM_RETURNCMD | TPM_RIGHTBUTTON
 	id, _, _ := trackMenu.Call(menu, 0x102, uintptr(pos.X), uintptr(pos.Y), 0, w.hwnd, 0)
 	postMessage.Call(w.hwnd, 0, 0, 0)
+	if id == uintptr(restartConsole) && s.CanRestart() {
+		// Do not default to a disruptive command on Enter. Escape cancels.
+		text := wide("重启「" + s.Console + "」并重新连接？\n\n这会中断游戏和联机，未保存的进度会丢失。请先存档。")
+		ok, _, _ := messageBox.Call(w.hwnd, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(wide("重启 Xbox"))), 0x131) // OK/Cancel, warning, default Cancel
+		if ok == 1 {
+			if err := w.ctrl.RequestRestart(s.ConsoleID); err != nil {
+				w.alert(err.Error())
+			}
+		}
+		return
+	}
 	if id == uintptr(sleepConsole) || id == uintptr(wakeConsole) {
 		w.sendPower(s.ConsoleID, id == uintptr(wakeConsole))
 		return

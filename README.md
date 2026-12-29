@@ -108,9 +108,11 @@ For custom bindings, pass comma-separated Windows-to-Xbox key pairs such as `--x
 
 ### Console status on Windows
 
-The tray shows the last reported power state and elapsed wait while Xbox prepares the stream. With automatic reconnect enabled, an Xbox reported as on gets one fresh attempt after 20 seconds without progress in the provisioning step. A cold boot or a server queue gets more time. Before retrying, the tray closes the previous session and checks that the same console still reports being on. If preparation fails again, use the top-right retry button.
+The tray shows the last reported power state and elapsed wait while Xbox prepares the stream. With automatic reconnect enabled, the tray gives an awake console up to 45 seconds in the initial provisioning step so the Xbox agent can report a startup failure. A cold boot or a server queue gets more time. The tray closes a failed session before checking that the same Xbox is still on and trying once more.
 
-**Xbox 串流服务启动超时** (`xbox_streaming_service_timeout` in the log) means the Xbox agent timed out waiting for the streaming service to start. This can happen even when the console reports that it is on. If it persists, save your game before trying a console restart. A volume shortcut conflict only affects that shortcut.
+**Xbox 串流服务启动超时** (`xbox_streaming_service_timeout` in the log) means the console was unable to start its streaming service in time. After this specific error, the tray requests a start of the streaming management service before its retry. This request depends on console support. It does not restart the Xbox or change remote features. Use `--reconnect=false` to turn off automatic recovery.
+
+If the timeout persists, use the top-right retry button or **save your game** and right-click the Windows tray icon to choose **重启 Xbox 并重连…**. Restarting interrupts games and online play. The tray asks for confirmation, sends one restart request, waits for the same console to return, then reconnects. Cancel is the default. If the result is uncertain, check the console before trying again.
 
 If the Xbox explicitly ends a working stream, the tray waits for you to reconnect. This can happen after a period without controller input, even while the log shows successful keepalives and a rising audio packet count. The log entry `xbox_streaming_service_shutdown` means the Xbox reported that its streaming server was shutting down. It does not confirm whether the console itself is off. Use the top-right retry button when you want to resume.
 

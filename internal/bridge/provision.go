@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"xboxpipe/internal/xal"
 	"xboxpipe/internal/xhome"
 )
 
@@ -17,6 +18,7 @@ var (
 // prepareStream owns each session until it is ready. A play request can wake
 // the console, so never replace a stalled session without a fresh power check.
 func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhome.Session, error) {
+	unavailable := errStreamUnavailable
 	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -29,7 +31,7 @@ func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhom
 		b.opts.diagnostic("session start result=%q attempt=%d", result(err), attempt)
 		if err != nil {
 			if attempt > 1 && !rejected(err) {
-				return nil, errStreamUnavailable
+				return nil, unavailable
 			}
 			return nil, err
 		}
@@ -46,9 +48,8 @@ func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhom
 		if !b.opts.Tray || rejected(err) {
 			return nil, err
 		}
-		unavailable := errStreamUnavailable
 		if errors.Is(err, xhome.ErrStreamingServiceTimeout) {
-			// Keep the no-more-retries marker as well as the console diagnosis.
+			// Don't lose the agent diagnosis if the retry just says Failed.
 			unavailable = errors.Join(errStreamUnavailable, xhome.ErrStreamingServiceTimeout)
 		}
 		if attempt > 1 || cleanupErr != nil || ctx.Err() != nil {
@@ -60,29 +61,47 @@ func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhom
 		if !b.opts.Reconnect {
 			return nil, unavailable
 		}
-		// Do not select another console if the original one has gone away.
-		b.status(CheckingPower, nil)
-		check, cancel := context.WithTimeout(ctx, 8*time.Second)
-		list, err := conn.service.Consoles(check)
-		cancel()
-		confirmed := false
-		for _, c := range list {
-			if err == nil && strings.EqualFold(c.ID, conn.console.ID) && strings.EqualFold(c.Power, "On") {
-				confirmed = true
-				conn.console.Power = c.Power
-				break
-			}
-		}
-		b.opts.diagnostic("provision retry power check result=%q on=%t", result(err), confirmed)
-		if !confirmed {
+		if !b.checkConsoleOn(ctx, conn) {
 			return nil, unavailable
+		}
+		if errors.Is(err, xhome.ErrStreamingServiceTimeout) && conn.startManagement != nil {
+			b.status(Recovering, nil)
+			repair, stop := context.WithTimeout(ctx, 25*time.Second)
+			startErr := conn.startManagement(repair)
+			stop()
+			b.opts.diagnostic("stream management start result=%q", result(startErr))
+			// An unsupported management command must not prevent an ordinary
+			// retry. But never wake a console that went to sleep in the meantime.
+			if errors.Is(startErr, xal.ErrConsoleNotOn) || ctx.Err() != nil || !b.checkConsoleOn(ctx, conn) {
+				return nil, unavailable
+			}
 		}
 		b.status(Reconnecting, nil)
 	}
 }
 
+func consoleOn(c xhome.Console) bool {
+	return c.ID != "" && strings.EqualFold(c.Power, "On")
+}
+
+func (b *Controller) checkConsoleOn(ctx context.Context, conn *connection) bool {
+	b.status(CheckingPower, nil)
+	check, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	list, err := conn.service.Consoles(check)
+	for _, c := range list {
+		if err == nil && strings.EqualFold(c.ID, conn.console.ID) && consoleOn(c) {
+			conn.console.Power = c.Power
+			b.opts.diagnostic("provision retry power check result=ok on=true")
+			return true
+		}
+	}
+	b.opts.diagnostic("provision retry power check result=%q on=false", result(err))
+	return false
+}
+
 func (b *Controller) provision(ctx context.Context, session *xhome.Session, conn *connection, attempt int) error {
-	fastRetry := attempt == 1 && b.opts.Reconnect && strings.EqualFold(conn.console.Power, "On")
+	fastRetry := attempt == 1 && b.opts.Reconnect && consoleOn(conn.console)
 	var previous string
 	var since time.Time
 	var shown time.Duration
@@ -102,9 +121,9 @@ func (b *Controller) provision(ctx context.Context, session *xhome.Session, conn
 			return nil
 		}
 		wait := time.Since(since).Truncate(time.Second)
-		// Give cold boots, queued sessions and the second attempt the full
-		// setup budget. An awake console normally provisions in a few seconds.
-		if fastRetry && state == "Provisioning" && wait >= 20*time.Second {
+		// The console agent may report a service startup failure after
+		// 30–35 s. Tearing down at 20 s discards that actionable response.
+		if fastRetry && state == "Provisioning" && wait >= 45*time.Second {
 			return errProvisionStalled
 		}
 		if changed || wait != shown {

@@ -51,6 +51,8 @@ func result(err error) string {
 		return fmt.Sprintf("HTTP %d", status.Code)
 	case errors.Is(err, xal.ErrRemoteDisabled):
 		return "remote_management_disabled"
+	case errors.Is(err, xal.ErrConsoleNotOn):
+		return "console_not_on"
 	case errors.Is(err, xal.ErrPowerRejected):
 		return "power_rejected"
 	case errors.Is(err, xal.ErrPowerUnknown):

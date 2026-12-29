@@ -131,8 +131,12 @@ func (r *ConsoleReader) submitPower(ctx context.Context, id string, wake bool) (
 		command = "WakeUp"
 		params = []object{{}}
 	}
+	return r.submitCommand(ctx, id, "Power", command, params)
+}
+
+func (r *ConsoleReader) submitCommand(ctx context.Context, id, kind, command string, params []object) (string, error) {
 	body, err := json.Marshal(object{
-		"destination": "Xbox", "type": "Power", "command": command,
+		"destination": "Xbox", "type": kind, "command": command,
 		"sessionId": uuid.NewString(), "sourceId": "com.microsoft.smartglass",
 		"parameters": params, "linkedXboxId": id,
 	})

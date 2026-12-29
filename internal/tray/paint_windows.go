@@ -193,6 +193,9 @@ func headerLine(s bridge.State, hover action, details bool, progress float64) (s
 	if s.ConfirmingPower {
 		return "正在确认主机是否休眠…", secondary
 	}
+	if s.CanRestart() {
+		return "串流超时 · 右键可重启主机", warn
+	}
 	if s.LastError != "" {
 		return s.LastError, warn
 	}

@@ -15,10 +15,12 @@ import (
 )
 
 type connection struct {
-	console    xhome.Console
-	service    *xhome.Client
-	transfer   func(context.Context) (string, error)
-	readStatus func(context.Context) (xal.ConsoleStatus, error)
+	console         xhome.Console
+	service         *xhome.Client
+	transfer        func(context.Context) (string, error)
+	readStatus      func(context.Context) (xal.ConsoleStatus, error)
+	startManagement func(context.Context) error
+	restart         func(context.Context) error
 }
 
 func Consoles(ctx context.Context, auth xal.Client) ([]xhome.Console, error) {
@@ -70,7 +72,7 @@ func resolve(ctx context.Context, auth xal.Client, o *Options, refreshMu *sync.M
 		}
 	}
 	var reader *xal.ConsoleReader
-	readStatus := func(ctx context.Context) (xal.ConsoleStatus, error) {
+	management := func(ctx context.Context) (*xal.ConsoleReader, error) {
 		if reader == nil {
 			// Serialize token rotation without delaying keepalives that
 			// already have a valid streaming ticket.
@@ -78,17 +80,40 @@ func resolve(ctx context.Context, auth xal.Client, o *Options, refreshMu *sync.M
 			var err error
 			reader, err = auth.NewConsoleReader(ctx)
 			refreshMu.Unlock()
-			if err != nil {
-				return xal.ConsoleStatus{}, err
-			}
+			return reader, err
 		}
-		status, err := reader.Read(ctx, console.ID)
+		return reader, nil
+	}
+	readStatus := func(ctx context.Context) (xal.ConsoleStatus, error) {
+		r, err := management(ctx)
+		if err != nil {
+			return xal.ConsoleStatus{}, err
+		}
+		status, err := r.Read(ctx, console.ID)
 		if transport.IsStatus(err, 401) || transport.IsStatus(err, 403) {
 			reader = nil
 		}
 		return status, err
 	}
-	return list, &connection{console: console, service: service, readStatus: readStatus, transfer: func(ctx context.Context) (string, error) {
+	startManagement := func(ctx context.Context) error {
+		r, err := management(ctx)
+		if err != nil {
+			return &xal.PowerError{Stage: "auth", Err: err}
+		}
+		err = r.StartStreamingManagement(ctx, console.ID)
+		if err != nil {
+			reader = nil
+		}
+		return err
+	}
+	restart := func(ctx context.Context) error {
+		r, err := management(ctx)
+		if err != nil {
+			return &xal.PowerError{Stage: "auth", Err: err}
+		}
+		return r.Restart(ctx, console.ID)
+	}
+	transfer := func(ctx context.Context) (string, error) {
 		// A previous status check may have rotated the stored credential.
 		refreshMu.Lock()
 		current, err := auth.Store.Load()
@@ -97,7 +122,11 @@ func resolve(ctx context.Context, auth xal.Client, o *Options, refreshMu *sync.M
 			return "", err
 		}
 		return auth.Transfer(ctx, current.Refresh)
-	}}, nil
+	}
+	return list, &connection{
+		console: console, service: service, readStatus: readStatus, transfer: transfer,
+		startManagement: startManagement, restart: restart,
+	}, nil
 }
 
 func (b *Controller) connect(ctx context.Context) (*connection, error) {

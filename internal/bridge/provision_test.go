@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"xboxpipe/internal/xal"
 	"xboxpipe/internal/xhome"
 )
 
@@ -73,7 +74,7 @@ func TestTrayProvision(t *testing.T) {
 						}
 					case "GET /v5/sessions/home/1/state":
 						state := tc.state
-						if time.Since(start) >= 32*time.Second {
+						if time.Since(start) >= 55*time.Second {
 							state = "Provisioned"
 						}
 						body = fmt.Sprintf(`{"state":%q}`, state)
@@ -116,7 +117,7 @@ func TestTrayProvision(t *testing.T) {
 				if !errors.Is(err, tc.wantErr) || (session != nil) != (err == nil) || plays != tc.wantPlays {
 					t.Fatalf("plays=%d deletes=%d checks=%d error=%v", plays, deletes, checks, err)
 				}
-				if tc.name == "warm stall" && (progress != 19*time.Second || time.Since(start) != 20500*time.Millisecond || b.State().Status != Reconnecting) {
+				if tc.name == "warm stall" && (progress != 44*time.Second || time.Since(start) != 45500*time.Millisecond || b.State().Status != Reconnecting) {
 					t.Fatalf("progress=%s elapsed=%s status=%s", progress, time.Since(start), b.State().Status)
 				}
 				if tc.name == "agent timeout after stall" {
@@ -131,6 +132,99 @@ func TestTrayProvision(t *testing.T) {
 					if retry, _ := b.retrySession(err, false); retry {
 						t.Fatal("unbounded outer retry")
 					}
+				}
+			})
+		})
+	}
+}
+
+func TestStreamingServiceRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		plays, starts int
+		ready         bool
+	}{
+		{"slow success", 1, 0, true}, {"service timeout", 2, 1, true}, {"unsupported", 2, 1, true},
+		{"second failure", 2, 1, false}, {"asleep", 1, 0, false}, {"sleep during repair", 1, 1, false},
+		{"management reports off", 1, 1, false}, {"cleanup failure", 1, 0, false}, {"no reconnect", 1, 0, false},
+		{"generic failure", 2, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				defer cancel()
+				b := &Controller{opts: Options{Tray: true, Reconnect: tc.name != "no reconnect"}}
+				start := time.Now()
+				var plays, starts, closed, checks int
+				client := &xhome.Client{Base: "https://example.invalid", Bearer: func(context.Context, bool) (string, error) { return "test", nil }}
+				client.HTTP = &http.Client{Transport: fakeHTTP(func(req *http.Request) (*http.Response, error) {
+					code, body := 200, ""
+					switch req.Method + " " + req.URL.Path {
+					case "POST /v5/sessions/home/play":
+						plays++
+						if plays > tc.plays || plays == 2 && (closed != 1 || checks != 1+starts) {
+							t.Fatal("unexpected session", plays, closed, checks)
+						}
+						body = fmt.Sprintf(`{"sessionId":"%d","state":"Provisioning"}`, plays)
+					case "GET /v5/sessions/home/1/state":
+						if time.Since(start) < 34*time.Second {
+							body = `{"state":"Provisioning"}`
+							break
+						}
+						body = `{"state":"Failed","errorDetails":{"code":"AgentCommandError","message":"Timed out waiting for Cloud Streaming Service to be ready"}}`
+						if tc.name == "slow success" {
+							body = `{"state":"Provisioned"}`
+						}
+						if tc.name == "generic failure" {
+							body = `{"state":"Failed"}`
+						}
+					case "GET /v5/sessions/home/2/state":
+						body = `{"state":"Provisioned"}`
+						if tc.name == "second failure" {
+							body = `{"state":"Failed"}`
+						}
+					case "DELETE /v5/sessions/home/1", "DELETE /v5/sessions/home/2":
+						closed++
+						if time.Since(start) < 34*time.Second {
+							t.Fatal("agent interrupted")
+						}
+						if tc.name == "cleanup failure" {
+							code = 500
+						}
+					case "GET /v6/servers/home":
+						checks++
+						power := "On"
+						if tc.name == "asleep" || tc.name == "sleep during repair" && starts > 0 {
+							power = "Standby"
+						}
+						body = fmt.Sprintf(`{"results":[{"serverId":"console","powerState":%q}]}`, power)
+					default:
+						t.Fatal(req.URL.Path)
+					}
+					return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}
+				conn := &connection{console: xhome.Console{ID: "console", Power: "On"}, service: client,
+					restart: func(context.Context) error { t.Fatal("automatic restart"); return nil },
+					startManagement: func(ctx context.Context) error {
+						starts++
+						if ctx.Err() != nil || closed != 1 || checks != 1 || b.State().Status != Recovering {
+							t.Fatal("unsafe recovery")
+						}
+						if tc.name == "unsupported" {
+							return xal.ErrPowerRejected
+						}
+						if tc.name == "management reports off" {
+							return xal.ErrConsoleNotOn
+						}
+						return nil
+					},
+				}
+				sess, err := b.prepareStream(ctx, conn)
+				if (err == nil) != tc.ready || (sess != nil) != tc.ready || plays != tc.plays || starts != tc.starts {
+					t.Fatal(err, plays, starts)
+				}
+				if !tc.ready && (!errors.Is(err, xhome.ErrStreamingServiceTimeout) || !errors.Is(err, errStreamUnavailable)) {
+					t.Fatal(err)
 				}
 			})
 		})

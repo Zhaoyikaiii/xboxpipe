@@ -112,6 +112,8 @@ const (
 	Connecting    Status = "连接中"
 	Preparing     Status = "准备串流中"
 	CheckingPower Status = "正在确认主机状态"
+	Recovering    Status = "正在启动串流服务"
+	Restarting    Status = "等待 Xbox 重启"
 	Negotiating   Status = "正在建立音视频连接"
 	Connected     Status = "已连接"
 	Reconnecting  Status = "重连中"
@@ -140,6 +142,7 @@ type State struct {
 	ConsoleStatus                               xal.ConsoleStatus
 	StatusChecked                               time.Time
 	StatusUnavailable, ConfirmingPower          bool
+	StreamTimedOut                              bool
 	MicActive, MicEnabled, Muted                bool
 	Volume                                      float64
 	NetworkRTT                                  time.Duration
@@ -280,7 +283,7 @@ func (b *Controller) Reconnect() {
 	b.mu.Lock()
 	if b.state.Status == Idle {
 		signal(b.startRequest)
-	} else if b.attemptCancel != nil && b.state.Status != Suspending && b.state.Status != Waking {
+	} else if b.attemptCancel != nil && b.state.Status != Suspending && b.state.Status != Waking && b.state.Status != Restarting {
 		b.attemptCancel()
 	}
 	b.mu.Unlock()

@@ -51,6 +51,7 @@ const (
 	guideButton
 	more
 	startAtLogin
+	restartConsole
 )
 
 var recordingActions = [...]action{
@@ -84,7 +85,7 @@ func inButton(x, y, cx, cy, radius int) bool {
 }
 
 func canRetry(s bridge.State) bool {
-	return s.Status != bridge.Idle && s.Status != bridge.Suspending && s.Status != bridge.Waking && s.Status != bridge.Paused
+	return s.Status != bridge.Idle && s.Status != bridge.Suspending && s.Status != bridge.Waking && s.Status != bridge.Paused && s.Status != bridge.Restarting
 }
 
 func (w *window) flyoutHit(x, y int, s bridge.State) action {
@@ -95,6 +96,9 @@ func (w *window) flyoutHit(x, y int, s bridge.State) action {
 		}
 		if s.Status == bridge.Connected {
 			return guideButton
+		}
+		if s.CanRestart() {
+			return reconnect // The console was awake. Don't send another wake command.
 		}
 		if s.CanWake() {
 			return wakeConsole

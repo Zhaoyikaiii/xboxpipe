@@ -25,6 +25,7 @@ func (b *Controller) status(s Status, err error) {
 	b.mu.Lock()
 	b.state.Status = s
 	b.state.StreamWait = 0
+	b.state.StreamTimedOut = s == Error && errors.Is(err, xhome.ErrStreamingServiceTimeout)
 	b.state.LastError = ""
 	if err != nil {
 		b.state.LastError = trayError(err)
@@ -88,7 +89,11 @@ func (b *Controller) runAttempts(parent context.Context, connect func(context.Co
 			}
 		}
 
-		b.status(Connecting, nil)
+		// Keep the confirmed restart and its target until runConnection
+		// has checked the selected console against a fresh console list.
+		if action != Restarting {
+			b.status(Connecting, nil)
+		}
 		b.opts.diagnostic("connecting")
 		err, sleep := b.connectWithSleep(attempt, connect, power)
 		if sleep && attempt.Err() == nil {
@@ -151,6 +156,10 @@ func (b *Controller) retrySession(err error, renewed bool) (retry, resolve bool)
 }
 
 func (b *Controller) runConnection(ctx context.Context) error {
+	var restartID string
+	if s := b.State(); s.Status == Restarting {
+		restartID = s.ConsoleID
+	}
 	var conn *connection
 	closeConn := func() {
 		if conn != nil {
@@ -168,6 +177,15 @@ func (b *Controller) runConnection(ctx context.Context) error {
 			b.opts.diagnostic("resolve console result=%q", result(err))
 			if err != nil {
 				return err
+			}
+			// This runs before the ordinary session retry loop. A later
+			// credential renewal must never repeat the power command.
+			if restartID != "" {
+				if err := b.restartAndWait(ctx, conn, restartID); err != nil {
+					return err
+				}
+				restartID = ""
+				b.status(Connecting, nil)
 			}
 		}
 		start := time.Now()

@@ -14,6 +14,7 @@ import (
 	"xboxpipe/internal/rtc"
 	"xboxpipe/internal/transport"
 	"xboxpipe/internal/xal"
+	"xboxpipe/internal/xhome"
 )
 
 func TestTraySleepAndWake(t *testing.T) {
@@ -109,6 +110,49 @@ func TestTraySleepAndWake(t *testing.T) {
 				t.Fatal(calls)
 			}
 		})
+	}
+}
+
+func TestRestartConsent(t *testing.T) {
+	isolateSettings(t)
+	b := New(Options{Tray: true})
+	defer b.Stop()
+	b.state.ConsoleID = "one"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b.attemptCancel = cancel
+	for _, err := range []error{xhome.ErrProvisionFailed, context.DeadlineExceeded, errStreamUnavailable} {
+		b.status(Error, err)
+		if b.RequestRestart("one") == nil {
+			t.Fatal("generic failure allowed restart")
+		}
+	}
+	b.status(Error, errors.Join(errStreamUnavailable, xhome.ErrStreamingServiceTimeout))
+	if b.RequestRestart("other") == nil || ctx.Err() != nil {
+		t.Fatal("stale target")
+	}
+	b.counters = &rtc.Counters{}
+	if b.RequestRestart("one") == nil {
+		t.Fatal("live peer")
+	}
+	b.counters = nil
+	if err := b.RequestRestart("one"); err != nil || b.State().Status != Restarting || ctx.Err() == nil {
+		t.Fatal("confirmation not handled", err)
+	}
+	next, stop := context.WithCancel(t.Context())
+	defer stop()
+	b.attemptCancel = stop
+	b.Reconnect()
+	if b.RequestRestart("one") == nil || b.RequestPower("one", true) == nil || next.Err() != nil {
+		t.Fatal("restart interrupted or repeated")
+	}
+	commands := 0
+	conn := &connection{console: xhome.Console{ID: "one", Power: "On"}, restart: func(context.Context) error { commands++; return xal.ErrPowerRejected }}
+	if b.restartAndWait(next, conn, "other") == nil || commands != 0 {
+		t.Fatal("console changed")
+	}
+	if b.restartAndWait(next, conn, "one") == nil || commands != 1 {
+		t.Fatal("rejection should stop before reconnect")
 	}
 }
 
