@@ -184,29 +184,14 @@ func mouseHook(code, wp uintptr, event *struct {
 	Extra             uintptr
 }) uintptr {
 	if c := owner.Load(); int32(code) == 0 && c != nil && c.mouse != 0 && !c.bypass.Load() && !c.input.exiting {
-		if c.input.useNative {
-			switch wp {
-			case 0x020a: // WM_MOUSEWHEEL
-				c.input.native.Wheel(0, int32(int16(event.Data>>16)))
-				return 1
-			case 0x020e: // WM_MOUSEHWHEEL
-				c.input.native.Wheel(int32(int16(event.Data>>16)), 0)
-				return 1
-			}
-		}
+		// Low-level mouse messages have no device handle. Suppress local
+		// actions here, but only forward device-filtered WM_INPUT packets.
+		// Let Windows finish a button press that predates capture.
 		v, down := mouseButton(wp, event.Data)
-		// Movement and both wheel directions are swallowed, never integrated
-		// from screen coordinates. WM_INPUT supplies unclipped relative motion.
-		if v == 0 {
+		if v == 0 || down || !c.input.inherited[v] {
 			return 1
 		}
-		swallow, ev, hasEv := c.input.keyEvent(v, down)
-		if hasEv {
-			c.emit(ev)
-		}
-		if swallow {
-			return 1
-		}
+		c.input.inherited[v] = false
 	}
 	r, _, _ := syscall.SyscallN(nextHook.Addr(), 0, code, wp, uintptr(unsafe.Pointer(event)))
 	return r

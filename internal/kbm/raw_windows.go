@@ -43,6 +43,8 @@ func rawSink(hwnd uintptr, usage uint16) error {
 	device := rawDevice{1, usage, 0x100, hwnd} // RIDEV_INPUTSINK
 	if hwnd == 0 {
 		device.Flags = 1 // RIDEV_REMOVE
+	} else if usage == mouseUsage {
+		device.Flags |= 0x2000 // RIDEV_DEVNOTIFY
 	}
 	if ok, _, err := registerRaw.Call(uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device)); ok == 0 {
 		return err
@@ -61,12 +63,8 @@ func (c *Capture) raw(handle uintptr) {
 	}
 	switch packet.Header.Kind {
 	case 0:
-		if c.isActive() && n >= unsafe.Sizeof(packet) && packet.Mouse.Flags&1 == 0 {
-			if c.input.useNative {
-				c.input.native.Move(packet.Mouse.X, packet.Mouse.Y)
-			} else {
-				c.input.mapper.Move(packet.Mouse.X, packet.Mouse.Y)
-			}
+		if n >= unsafe.Sizeof(packet) {
+			c.mouseInput(packet.Header.Device, packet.Mouse)
 		}
 	case 1:
 		// RegisterHotKey cannot distinguish left/right modifier taps. Only the
@@ -84,6 +82,44 @@ func (c *Capture) raw(handle uintptr) {
 			}
 		} else if key.Flags&1 == 0 {
 			c.rightDown = false
+		}
+	}
+}
+
+func (c *Capture) mouseInput(device uintptr, m rawMouse) {
+	// Windows can report precision touchpad gestures with a null hDevice.
+	if device == 0 || c.touchpads[device] || !c.isActive() || c.bypass.Load() || c.input.exiting {
+		return
+	}
+	s := &c.input
+	if m.Flags&1 == 0 { // relative motion only
+		if s.useNative {
+			s.native.Move(m.X, m.Y)
+		} else {
+			s.mapper.Move(m.X, m.Y)
+		}
+	}
+	flags := uint16(m.Buttons)
+	if flags == 0 {
+		return
+	}
+	if s.useNative {
+		delta := int32(int16(m.Buttons >> 16))
+		if flags&0x400 != 0 { // RI_MOUSE_WHEEL
+			s.native.Wheel(0, delta)
+		}
+		if flags&0x800 != 0 { // RI_MOUSE_HWHEEL
+			s.native.Wheel(delta, 0)
+		}
+	}
+	// Each button owns two consecutive flags, down then up.
+	for i, v := range [...]uint32{MouseLeft, MouseRight, MouseMiddle, MouseX1, MouseX2} {
+		for j := range 2 {
+			if flags&(1<<(2*i+j)) != 0 {
+				if _, ev, emit := s.keyEvent(v, j == 0); emit {
+					c.emit(ev)
+				}
+			}
 		}
 	}
 }

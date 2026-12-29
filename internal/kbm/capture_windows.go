@@ -81,6 +81,7 @@ type Capture struct {
 	hotkeyIDs              [ControlCount]uintptr
 	rightDown              bool
 	keyboard, mouse, focus uintptr
+	touchpads              map[uintptr]bool
 	input                  inputState
 	frames                 chan<- rtc.GamepadState
 	events                 chan<- Event
@@ -330,6 +331,7 @@ func (c *Capture) install() error {
 	if err := rawSink(c.hwnd, mouseUsage); err != nil {
 		return fmt.Errorf("Raw Input: %w", err)
 	}
+	c.touchpads = touchpadMice()
 	// Keep the global registration reserved. The hook consumes the chord
 	// first. WM_HOTKEY is a fallback if Windows ever removes the hook.
 	var err error
@@ -380,6 +382,7 @@ func (c *Capture) Release() error {
 
 func (c *Capture) release(drain bool) {
 	c.input.exiting = true
+	c.touchpads = nil
 	if c.mouse != 0 {
 		unhook.Call(c.mouse)
 		c.mouse = 0
@@ -491,6 +494,11 @@ func captureProc(hwnd, id, wp, lp uintptr) uintptr {
 				case c.controls <- a:
 				default:
 				}
+			}
+			return 0
+		case 0xfe: // WM_INPUT_DEVICE_CHANGE
+			if c.isActive() {
+				c.touchpads = touchpadMice()
 			}
 			return 0
 		case 0xff: // WM_INPUT requires DefWindowProc cleanup.
