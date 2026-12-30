@@ -232,23 +232,7 @@ func (w *window) menu() {
 	w.submenu(menu, items, false)
 	w.submenu(menu, items, true)
 	addItem(menu, mfSeparator, 0, "")
-	switch {
-	case s.Status == bridge.Idle:
-		addItem(menu, 0, uintptr(connectConsole), "连接 Xbox（可能唤醒主机）")
-	case s.Status == bridge.Suspending || s.Status == bridge.Waking || s.Status == bridge.Restarting:
-		addItem(menu, mfDisabled, 0, string(s.Status)+"…")
-	case s.Status == bridge.Paused:
-		addItem(menu, 0, uintptr(wakeConsole), "唤醒并连接 Xbox")
-	default:
-		addItem(menu, 0, uintptr(reconnect), "重新连接主机")
-		if s.Status == bridge.Connected {
-			addItem(menu, 0, uintptr(sleepConsole), "让 Xbox 睡眠")
-		} else if s.CanRestart() {
-			addItem(menu, 0, uintptr(restartConsole), "重启 Xbox 并重连…")
-		} else if s.CanWake() {
-			addItem(menu, 0, uintptr(wakeConsole), "唤醒并连接 Xbox")
-		}
-	}
+	powerItems(menu, s)
 	addItem(menu, mfSeparator, 0, "")
 	var loginFlags uintptr
 	if on, err := loginEnabled(loginKey); err != nil {
@@ -265,13 +249,17 @@ func (w *window) menu() {
 	id, _, _ := trackMenu.Call(menu, 0x102, uintptr(pos.X), uintptr(pos.Y), 0, w.hwnd, 0)
 	postMessage.Call(w.hwnd, 0, 0, 0)
 	if id == uintptr(restartConsole) && s.CanRestart() {
-		// Do not default to a disruptive command on Enter. Escape cancels.
-		text := wide("重启「" + s.Console + "」并重新连接？\n\n这会中断游戏和联机，未保存的进度会丢失。请先存档。")
-		ok, _, _ := messageBox.Call(w.hwnd, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(wide("重启 Xbox"))), 0x131) // OK/Cancel, warning, default Cancel
-		if ok == 1 {
-			if err := w.ctrl.RequestRestart(s.ConsoleID); err != nil {
-				w.alert(err.Error())
-			}
+		if s.Status == bridge.Idle {
+			// Keep network I/O off the window thread. No power command
+			// is issued until the user confirms the resolved Xbox.
+			ready := make(chan error, 1)
+			w.restartLookup = ready
+			go func(ctrl *bridge.Controller, hwnd uintptr) {
+				ready <- ctrl.LookupRestartConsole()
+				postMessage.Call(hwnd, wmRestartReady, 0, 0)
+			}(w.ctrl, w.hwnd)
+		} else {
+			w.confirmRestart(s)
 		}
 		return
 	}
@@ -284,6 +272,56 @@ func (w *window) menu() {
 		return
 	}
 	w.selectOption(id)
+}
+
+func powerItems(menu uintptr, s bridge.State) {
+	switch {
+	case s.Status == bridge.Idle:
+		addItem(menu, 0, uintptr(connectConsole), "连接 Xbox（可能唤醒主机）")
+	case s.Status == bridge.Suspending || s.Status == bridge.Waking || s.Status == bridge.Restarting || s.Status == bridge.LookingUp:
+		addItem(menu, mfDisabled, 0, string(s.Status)+"…")
+	case s.Status == bridge.Paused:
+		addItem(menu, 0, uintptr(wakeConsole), "唤醒并连接 Xbox")
+	default:
+		addItem(menu, 0, uintptr(reconnect), "重新连接主机")
+		if s.Status == bridge.Connected {
+			addItem(menu, 0, uintptr(sleepConsole), "让 Xbox 睡眠")
+		} else if s.CanWake() && !s.StreamTimedOut {
+			addItem(menu, 0, uintptr(wakeConsole), "唤醒并连接 Xbox")
+		}
+	}
+	var flags uintptr
+	if !s.CanRestart() {
+		flags = mfDisabled
+	}
+	addItem(menu, flags, uintptr(restartConsole), "重启 Xbox 并重连…")
+}
+
+func (w *window) finishRestartLookup() {
+	select {
+	case err := <-w.restartLookup:
+		w.restartLookup = nil
+		if w.closing {
+			return
+		}
+		if err != nil {
+			w.alert(err.Error())
+		} else if s := w.ctrl.State(); s.Status == bridge.Idle {
+			w.confirmRestart(s)
+		}
+	default:
+	}
+}
+
+func (w *window) confirmRestart(s bridge.State) {
+	// OK/Cancel, warning, default Cancel. Escape and Enter are safe.
+	text := wide("重启「" + s.Console + "」并重新连接？\n\n这会中断游戏和联机，未保存的进度会丢失。请先存档。")
+	ok, _, _ := messageBox.Call(w.hwnd, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(wide("重启 Xbox"))), 0x131)
+	if ok == 1 && !w.closing {
+		if err := w.ctrl.RequestRestart(s); err != nil {
+			w.alert(err.Error())
+		}
+	}
 }
 
 func (w *window) selectOption(id uintptr) {

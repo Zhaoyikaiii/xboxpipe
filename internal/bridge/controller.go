@@ -109,6 +109,7 @@ type Status string
 
 const (
 	Idle          Status = "待连接"
+	LookingUp     Status = "正在查找 Xbox"
 	Connecting    Status = "连接中"
 	Preparing     Status = "准备串流中"
 	CheckingPower Status = "正在确认主机状态"
@@ -162,6 +163,7 @@ type Controller struct {
 	stop                          context.CancelFunc
 	mu                            sync.Mutex
 	state                         State
+	restartPending                bool
 	counters                      *rtc.Counters
 	output                        outputRoute
 	outputScan                    sync.Mutex
@@ -282,6 +284,7 @@ func (b *Controller) Reconnect() {
 	b.dropInput()
 	b.mu.Lock()
 	if b.state.Status == Idle {
+		b.state.Status = Connecting
 		signal(b.startRequest)
 	} else if b.attemptCancel != nil && b.state.Status != Suspending && b.state.Status != Waking && b.state.Status != Restarting {
 		b.attemptCancel()

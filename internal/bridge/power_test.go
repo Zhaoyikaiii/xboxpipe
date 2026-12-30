@@ -123,27 +123,35 @@ func TestRestartConsent(t *testing.T) {
 	b.attemptCancel = cancel
 	for _, err := range []error{xhome.ErrProvisionFailed, context.DeadlineExceeded, errStreamUnavailable} {
 		b.status(Error, err)
-		if b.RequestRestart("one") == nil {
-			t.Fatal("generic failure allowed restart")
+		if !b.State().CanRestart() || b.State().StreamTimedOut || ctx.Err() != nil {
+			t.Fatal("ordinary errors should offer a manual action without claiming a timeout or sending a command")
 		}
 	}
 	b.status(Error, errors.Join(errStreamUnavailable, xhome.ErrStreamingServiceTimeout))
-	if b.RequestRestart("other") == nil || ctx.Err() != nil {
+	shown := b.State()
+	wrong := shown
+	wrong.ConsoleID = "other"
+	if b.RequestRestart(wrong) == nil || ctx.Err() != nil {
 		t.Fatal("stale target")
 	}
+	b.status(Connected, nil)
+	if b.RequestRestart(shown) == nil || ctx.Err() != nil {
+		t.Fatal("stream recovered while dialog was open")
+	}
+	b.status(Error, xhome.ErrStreamingServiceTimeout)
 	b.counters = &rtc.Counters{}
-	if b.RequestRestart("one") == nil {
+	if b.RequestRestart(shown) == nil {
 		t.Fatal("live peer")
 	}
 	b.counters = nil
-	if err := b.RequestRestart("one"); err != nil || b.State().Status != Restarting || ctx.Err() == nil {
+	if err := b.RequestRestart(shown); err != nil || b.State().Status != Restarting || ctx.Err() == nil {
 		t.Fatal("confirmation not handled", err)
 	}
 	next, stop := context.WithCancel(t.Context())
 	defer stop()
 	b.attemptCancel = stop
 	b.Reconnect()
-	if b.RequestRestart("one") == nil || b.RequestPower("one", true) == nil || next.Err() != nil {
+	if b.RequestRestart(shown) == nil || b.RequestPower("one", true) == nil || next.Err() != nil {
 		t.Fatal("restart interrupted or repeated")
 	}
 	commands := 0
@@ -153,6 +161,77 @@ func TestRestartConsent(t *testing.T) {
 	}
 	if b.restartAndWait(next, conn, "one") == nil || commands != 1 {
 		t.Fatal("rejection should stop before reconnect")
+	}
+}
+
+func TestIdleRestart(t *testing.T) {
+	isolateSettings(t)
+	b := New(Options{Tray: true, Proxy: "!"})
+	defer b.Stop()
+	if b.LookupRestartConsole() == nil || b.State().Status != Idle || b.RequestRestart(b.State()) == nil || len(b.startRequest) != 0 {
+		t.Fatal("an unresolved Xbox must stay idle")
+	}
+	b.state.ConsoleID, b.state.Console = "one", "Xbox"
+	shown := b.State()
+	if err := b.RequestRestart(shown); err != nil || len(b.startRequest) != 1 || b.RequestRestart(shown) == nil {
+		t.Fatal("expected one confirmed request", err)
+	}
+	b.Reconnect()
+	if s := b.State(); s.Status != Restarting || s.ConsoleID != "one" || len(b.startRequest) != 1 {
+		t.Fatal("a second click changed the queued command")
+	}
+}
+
+func TestRestartDuringStream(t *testing.T) {
+	for _, status := range []Status{Connected, Preparing, Reconnecting} {
+		t.Run(string(status), func(t *testing.T) {
+			isolateSettings(t)
+			b := New(Options{Tray: true, Reconnect: true})
+			defer b.Stop()
+			first := make(chan State, 1)
+			next := make(chan State, 1)
+			attempts := 0
+			connect := func(ctx context.Context) error {
+				attempts++
+				if attempts == 1 {
+					b.mu.Lock()
+					b.state.ConsoleID = "one"
+					if status == Connected {
+						b.counters = &rtc.Counters{}
+					}
+					b.mu.Unlock()
+					b.status(status, nil)
+					first <- b.State()
+					<-ctx.Done()
+					b.mu.Lock()
+					b.counters = nil
+					b.mu.Unlock()
+					b.status(Disconnected, nil) // delayed teardown of the old session
+					return ctx.Err()
+				}
+				next <- b.State()
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			done := make(chan error, 1)
+			go func() { done <- b.runAttempts(b.ctx, connect, nil) }()
+			shown := <-first
+			if err := b.RequestRestart(shown); err != nil || b.RequestRestart(shown) == nil {
+				t.Fatal("expected one command", err)
+			}
+			select {
+			case s := <-next:
+				if s.Status != Restarting || s.ConsoleID != "one" {
+					t.Fatal("lost the confirmed target")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("confirmed restart stalled")
+			}
+			b.Stop()
+			if err := <-done; err != nil || attempts != 2 {
+				t.Fatal(err, attempts)
+			}
+		})
 	}
 }
 

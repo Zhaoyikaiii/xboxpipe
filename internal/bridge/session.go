@@ -23,6 +23,12 @@ func (b *Controller) log(format string, args ...any) {
 
 func (b *Controller) status(s Status, err error) {
 	b.mu.Lock()
+	// A canceled session may still report progress during cleanup. Keep
+	// the confirmed target until the next attempt takes ownership.
+	if b.restartPending {
+		b.mu.Unlock()
+		return
+	}
 	b.state.Status = s
 	b.state.StreamWait = 0
 	b.state.StreamTimedOut = s == Error && errors.Is(err, xhome.ErrStreamingServiceTimeout)
@@ -73,6 +79,7 @@ func (b *Controller) runAttempts(parent context.Context, connect func(context.Co
 		b.mu.Lock()
 		b.attemptCancel = cancel
 		action, id := b.state.Status, b.state.ConsoleID
+		b.restartPending = false
 		b.mu.Unlock()
 
 		if action == Waking {
@@ -221,6 +228,10 @@ func (b *Controller) session(ctx context.Context, conn *connection) error {
 		return err
 	}
 	b.mu.Lock()
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		return ctx.Err()
+	}
 	b.state.Console, b.state.ConsoleID = conn.console.Name, conn.console.ID
 	b.mu.Unlock()
 	b.notify()
@@ -268,6 +279,10 @@ func (b *Controller) session(ctx context.Context, conn *connection) error {
 		case <-peer.Connected:
 		}
 		b.mu.Lock()
+		if live.Err() != nil || b.restartPending {
+			b.mu.Unlock()
+			return
+		}
 		b.counters = &peer.Stats
 		b.state.Status = Connected
 		b.state.LastError = ""
@@ -300,7 +315,7 @@ func (b *Controller) session(ctx context.Context, conn *connection) error {
 		b.state.StatusChecked = time.Time{}
 		b.state.StatusUnavailable = false
 		b.micCancel = nil
-		if b.state.Status != Suspending {
+		if b.state.Status != Suspending && !b.restartPending {
 			b.state.Status = Disconnected
 		}
 		b.mu.Unlock()

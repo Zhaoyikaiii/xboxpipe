@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"xboxpipe/internal/transport"
 	"xboxpipe/internal/xal"
 	"xboxpipe/internal/xhome"
 )
@@ -147,6 +148,7 @@ func TestStreamingServiceRecovery(t *testing.T) {
 		{"slow success", 1, 0, true}, {"service timeout", 2, 1, true}, {"unsupported", 2, 1, true},
 		{"second failure", 2, 1, false}, {"asleep", 1, 0, false}, {"sleep during repair", 1, 1, false},
 		{"management reports off", 1, 1, false}, {"cleanup failure", 1, 0, false}, {"no reconnect", 1, 0, false},
+		{"command 401", 1, 1, false}, {"command 403", 1, 1, false}, {"state 401", 2, 1, true},
 		{"generic failure", 2, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,6 +217,14 @@ func TestStreamingServiceRecovery(t *testing.T) {
 						}
 						if tc.name == "management reports off" {
 							return xal.ErrConsoleNotOn
+						}
+						switch tc.name {
+						case "command 401", "command 403", "state 401":
+							code := 401
+							if tc.name == "command 403" {
+								code = 403
+							}
+							return &xal.PowerError{Stage: strings.Fields(tc.name)[0], Err: &transport.StatusError{Code: code}}
 						}
 						return nil
 					},

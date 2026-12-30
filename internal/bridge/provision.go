@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"xboxpipe/internal/transport"
 	"xboxpipe/internal/xal"
 	"xboxpipe/internal/xhome"
 )
@@ -69,9 +70,14 @@ func (b *Controller) prepareStream(ctx context.Context, conn *connection) (*xhom
 			repair, stop := context.WithTimeout(ctx, 25*time.Second)
 			startErr := conn.startManagement(repair)
 			stop()
-			b.opts.diagnostic("stream management start result=%q", result(startErr))
-			// An unsupported management command must not prevent an ordinary
-			// retry. But never wake a console that went to sleep in the meantime.
+			stage := powerStage(startErr)
+			b.opts.diagnostic("stream management start result=%q stage=%s", result(startErr), stage)
+			// The agent timed out and the recovery command was denied. A
+			// second long provisioning wait would hide the actionable error.
+			if stage == "command" && (transport.IsStatus(startErr, 401) || transport.IsStatus(startErr, 403)) {
+				return nil, unavailable
+			}
+			// Other failures still allow one ordinary retry on an awake console.
 			if errors.Is(startErr, xal.ErrConsoleNotOn) || ctx.Err() != nil || !b.checkConsoleOn(ctx, conn) {
 				return nil, unavailable
 			}
@@ -129,6 +135,10 @@ func (b *Controller) provision(ctx context.Context, session *xhome.Session, conn
 		if changed || wait != shown {
 			shown = wait
 			b.mu.Lock()
+			if b.restartPending {
+				b.mu.Unlock()
+				return context.Canceled
+			}
 			b.state.Status = Preparing
 			if attempt > 1 {
 				b.state.Status = Reconnecting

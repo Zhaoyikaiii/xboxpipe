@@ -132,6 +132,39 @@ func TestStreamProgressHeader(t *testing.T) {
 	}
 }
 
+func TestRestartMenu(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	getState := user.NewProc("GetMenuState")
+	for _, tc := range []struct {
+		status  bridge.Status
+		enabled bool
+	}{
+		{bridge.Idle, true}, {bridge.Connected, true}, {bridge.Error, true},
+		{bridge.Disconnected, true}, {bridge.Preparing, true}, {bridge.Reconnecting, true},
+		{bridge.Suspending, false}, {bridge.Waking, false}, {bridge.Restarting, false},
+		{bridge.LookingUp, false}, {bridge.Paused, false},
+	} {
+		s := bridge.State{Status: tc.status}
+		if s.Status != bridge.Idle {
+			s.ConsoleID = "one"
+		}
+		menu, _, _ := createMenu.Call()
+		if menu == 0 {
+			t.Fatal("create menu failed")
+		}
+		powerItems(menu, s)
+		flags, _, _ := getState.Call(menu, uintptr(restartConsole), 0)
+		destroyMenu.Call(menu)
+		if uint32(flags) == 0xffffffff || (flags&mfDisabled == 0) != tc.enabled {
+			t.Fatalf("%s restart menu flags %x", tc.status, flags)
+		}
+		if line, _ := headerLine(s, nothing, false, 0); strings.Contains(line, "串流超时") {
+			t.Fatal("false timeout hint", tc.status)
+		}
+	}
+}
+
 func TestTimeoutMenu(t *testing.T) {
 	s := exampleConsole()
 	s.Status, s.StreamTimedOut = bridge.Error, true

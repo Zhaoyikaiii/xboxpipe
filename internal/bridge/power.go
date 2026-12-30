@@ -16,20 +16,71 @@ func (s State) CanWake() bool {
 }
 
 func (s State) CanRestart() bool {
-	return s.Status == Error && s.StreamTimedOut && s.ConsoleID != ""
+	switch s.Status {
+	case Idle:
+		return true // Resolve the selected Xbox before asking for confirmation.
+	case Connected, Preparing, Reconnecting, Error, Disconnected, PowerFailed:
+		return s.ConsoleID != ""
+	}
+	return false
+}
+
+var errRestartChanged = errors.New("主机状态已变化，请重新选择")
+
+// LookupRestartConsole resolves the idle tray's target without starting a
+// stream or waking the console. Run stays parked until a confirmed action.
+func (b *Controller) LookupRestartConsole() error {
+	b.mu.Lock()
+	if !b.opts.Tray || b.ctx.Err() != nil || b.state.Status != Idle || b.attemptCancel != nil {
+		b.mu.Unlock()
+		return errRestartChanged
+	}
+	b.state.Status = LookingUp
+	b.mu.Unlock()
+	b.notify()
+	ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
+	defer cancel()
+	conn, err := b.connect(ctx)
+	if err == nil {
+		conn.service.HTTP.CloseIdleConnections()
+	}
+	b.mu.Lock()
+	b.state.Status = Idle
+	if err == nil {
+		b.state.Console, b.state.ConsoleID = conn.console.Name, conn.console.ID
+	}
+	b.mu.Unlock()
+	b.notify()
+	if err != nil {
+		b.opts.diagnostic("restart lookup result=%q", result(err))
+		return errors.New("无法确认要重启的 Xbox，请先尝试连接")
+	}
+	if !consoleOn(conn.console) {
+		return errors.New("未确认 Xbox 已开机，请先连接或唤醒主机")
+	}
+	return nil
 }
 
 // RequestRestart is exclusively for an explicit, confirmed tray command.
 // A stale menu, status change or double click must not reboot a playing console.
-func (b *Controller) RequestRestart(id string) error {
+func (b *Controller) RequestRestart(shown State) error {
 	b.mu.Lock()
-	if !b.opts.Tray || b.ctx.Err() != nil || b.attemptCancel == nil || b.counters != nil ||
-		!b.state.CanRestart() || b.state.ConsoleID != id {
+	idle := shown.Status == Idle
+	if !b.opts.Tray || b.ctx.Err() != nil || (b.attemptCancel == nil) != idle ||
+		!b.state.CanRestart() || b.state.Status != shown.Status || b.restartPending ||
+		shown.ConsoleID == "" || b.state.ConsoleID != shown.ConsoleID ||
+		(b.counters != nil && shown.Status != Connected) {
 		b.mu.Unlock()
-		return errors.New("主机状态已变化，请重新选择")
+		return errRestartChanged
 	}
+	b.restartPending = true
 	b.state.Status, b.state.LastError, b.state.StreamTimedOut = Restarting, "", false
-	b.attemptCancel()
+	b.state.StreamWait = 0
+	if idle {
+		signal(b.startRequest)
+	} else {
+		b.attemptCancel()
+	}
 	b.mu.Unlock()
 	b.notify()
 	return nil
@@ -67,7 +118,7 @@ func (b *Controller) RequestPower(id string, wake bool) error {
 		b.mu.Unlock()
 		return errors.New("主机状态已变化，请重新选择")
 	}
-	b.state.Status, b.state.LastError = action, ""
+	b.state.Status, b.state.LastError, b.state.StreamTimedOut = action, "", false
 	if wake {
 		b.attemptCancel()
 	} else {
@@ -164,15 +215,19 @@ func (b *Controller) executePower(ctx context.Context, power powerCommand, id st
 	defer finish()
 	start := time.Now()
 	err := power(command, id, wake)
-	stage := "complete"
+	b.opts.diagnostic("console power wake=%t stage=%s result=%q still_on=%t elapsed_ms=%d", wake, powerStage(err), result(err), errors.Is(err, xal.ErrStillOn), time.Since(start).Milliseconds())
+	return err
+}
+
+func powerStage(err error) string {
 	var failure *xal.PowerError
 	if errors.As(err, &failure) {
-		stage = failure.Stage
-	} else if err != nil {
-		stage = "setup"
+		return failure.Stage
 	}
-	b.opts.diagnostic("console power wake=%t stage=%s result=%q still_on=%t elapsed_ms=%d", wake, stage, result(err), errors.Is(err, xal.ErrStillOn), time.Since(start).Milliseconds())
-	return err
+	if err != nil {
+		return "setup"
+	}
+	return "complete"
 }
 
 // A failed sleep must not tear down a working stream. If the peer exits

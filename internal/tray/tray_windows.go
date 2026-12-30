@@ -20,6 +20,7 @@ const (
 
 type window struct {
 	ctrl                             *bridge.Controller
+	restartLookup                    chan error
 	hwnd, taskbarCreated             uintptr
 	icons                            [iconCount]uintptr
 	hand, arrow                      uintptr
@@ -250,8 +251,8 @@ func (w *window) refresh(op uintptr) error {
 		if strings.Contains(info, "请重新登录") {
 			info += "。请在终端运行 xboxpipe.exe login，登录后点击「重连」。"
 		}
-		if s.CanRestart() {
-			info += "。可先重连，仍失败请存档后右键选择「重启 Xbox 并重连」。"
+		if s.StreamTimedOut {
+			info += "。可点重连，或存档后右键选择「重启 Xbox 并重连」。"
 		}
 	}
 	w.lastStatus, w.lastError = s.Status, s.LastError
@@ -409,6 +410,9 @@ func windowProc(hwnd, id, wp, lp uintptr) uintptr {
 			return 0
 		case wmRefresh:
 			w.refresh(nimModify)
+			return 0
+		case wmRestartReady:
+			w.finishRestartLookup()
 			return 0
 		case wmStartInput:
 			if !w.closing && !w.record.active && !w.menuOpen {

@@ -97,6 +97,7 @@ const (
 	wmShow           = 0x8003
 	wmFinished       = 0x8004
 	wmStartInput     = 0x8005
+	wmRestartReady   = 0x8006
 	nimAdd           = 0
 	nimModify        = 1
 	nimDelete        = 2
